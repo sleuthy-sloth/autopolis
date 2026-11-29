@@ -1,7 +1,9 @@
 /**
  * ws.ts — WebSocket bridge between the engine and the viewport.
  *
- * Out:  `world:state` (full sync on connect + when the grid changes),
+ * Out:  `world:state` (full sync on connect, reset, load, and resync),
+ *       `world:delta` (only the tiles and resource cells that changed
+ *       since the last message — the client patches its grid from `baseTick`),
  *       `tick` heartbeats at 1 Hz.
  * In:   { type: 'reset', seed? }      — reseed the world (seed optional;
  *                                      the viewport sends the seed it picked,
@@ -9,6 +11,8 @@
  *       { type: 'god', action }      — a human-issued AgentAction (same contract
  *                                      the LLM agents use; agent_id 'god')
  *       { type: 'command', command, amount } — god-mode commands ('grant')
+ *       { type: 'resync' }           — the client lost sync (its baseTick no
+ *                                      longer matches); reply with a full state
  *
  * Inbound actions are validated against the same Zod contract the LLM
  * pipeline uses — a malformed god action gets a structured error reply and
@@ -21,6 +25,7 @@ import { AgentActionSchema, type AgentAction } from '@autopolis/core';
 
 export interface WsHandlers {
   onConnect: () => unknown;
+  onResync: () => unknown;
   onReset: (seed?: number) => void;
   onGodAction: (action: AgentAction) => void;
   onCommand: (command: string, amount?: number, value?: string) => void;
@@ -34,9 +39,11 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
   const clients = new Set<WebSocket>();
 
   wss.on('connection', (socket) => {
-    clients.add(socket);
     let malformed = 0;
+    // Send the full sync BEFORE joining the broadcast set, so this socket
+    // can never receive a delta before it has the base state to patch.
     socket.send(JSON.stringify({ type: 'world:state', ...(handlers.onConnect() as object) }));
+    clients.add(socket);
     socket.on('message', (raw) => {
       let msg: Record<string, unknown>;
       try {
@@ -49,7 +56,11 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
         );
         return;
       }
-      if (msg.type === 'reset') {
+      if (msg.type === 'resync') {
+        // The client detected a baseTick gap — re-send the full state to
+        // just this socket so it can re-establish its base.
+        socket.send(JSON.stringify({ type: 'world:state', ...(handlers.onResync() as object) }));
+      } else if (msg.type === 'reset') {
         // The viewport sends the seed it generated, so client and server
         // reseed to the same world. A bare reset (or a non-integer seed)
         // falls through to the world's deterministic next-seed rule.

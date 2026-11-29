@@ -233,6 +233,29 @@ describe('useEngine — WebSocket status transitions', () => {
     expect(JSON.parse(h.ws().sent[2])).toEqual({ type: 'command', command: 'grant', amount: 1000 });
   });
 
+  it('forwards world:delta messages to onState and updates the tick', () => {
+    const received: EngineMessage[] = [];
+    const h = mountHarness('ws://localhost:8788', (msg) => {
+      received.push(msg);
+    });
+    act(() => h.ws().open());
+    act(() =>
+      h.ws().message({
+        type: 'world:delta',
+        tick: 42,
+        baseTick: 41,
+        tiles: [[7, 6, 0.5]],
+        resources: { power: [], water: [] },
+      }),
+    );
+    expect(received).toHaveLength(1);
+    expect(received[0].type).toBe('world:delta');
+    expect(received[0].tick).toBe(42);
+    expect(received[0].baseTick).toBe(41);
+    expect(h.tickText()).toBe('42');
+    act(() => h.root.unmount());
+  });
+
   it('closes the socket on unmount', () => {
     const h = mountHarness('ws://localhost:8788');
     act(() => {

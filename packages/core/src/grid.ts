@@ -149,4 +149,23 @@ export class SpatialGrid {
     }
     return true;
   }
+
+  /**
+   * Apply a delta — a list of [index, type, elevation] triples, as produced
+   * by the server's world:delta message. Mutates this grid in place and
+   * returns the list of tile indices that actually changed (a no-op entry
+   * is dropped). Out-of-range indices are ignored.
+   */
+  patch(changes: [number, number, number][]): number[] {
+    const changed: number[] = [];
+    for (const [i, type, elevation] of changes) {
+      if (i < 0 || i >= this.types.length) continue;
+      if (this.types[i] !== type || this.elevations[i] !== elevation) {
+        this.types[i] = type;
+        this.elevations[i] = elevation;
+        changed.push(i);
+      }
+    }
+    return changed;
+  }
 }

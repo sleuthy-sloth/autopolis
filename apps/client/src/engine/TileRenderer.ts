@@ -12,7 +12,7 @@ import {
   tileName,
 } from '@autopolis/core';
 import { tileHeight } from './structures';
-import { buildTerrainGeometry } from './terrain';
+import { buildTerrainGeometry, patchTerrainGeometry } from './terrain';
 import type { OverlayMode, OverlayResources, TileSelection } from './CityScene';
 
 const TERRAIN_PALETTE: Record<number, string> = {
@@ -87,8 +87,6 @@ export class TileRenderer {
 
   private buildTilesMesh(): THREE.InstancedMesh {
     const { width, height } = this.grid;
-    const cx = width / 2;
-    const cz = height / 2;
     const geometry = buildShadedBoxGeometry();
     const material = new THREE.MeshLambertMaterial({
       color: 0xffffff,
@@ -110,36 +108,9 @@ export class TileRenderer {
     const color = new THREE.Color();
     this.waterIndices = [];
 
-    const topOf = (x: number, y: number): number => {
-      const t = this.grid.get(x, y);
-      return tileHeight(t, this.grid.getElevation(x, y));
-    };
-
-    this.grid.forEach((x, y, type, elevation) => {
-      const index = this.grid.index(x, y);
-      const h = tileHeight(type, elevation);
-      pos.set(x - cx, h / 2, y - cz);
-      scale.set(1, Math.max(h, 0.02), 1);
-      matrix.compose(pos, quat, scale);
-      mesh.setMatrixAt(index, matrix);
-
-      // Per-instance: palette × jitter × baked AO (crevices next to taller neighbors).
-      const jitter = 0.97 + hash2(x, y, this.grid.seed ^ 0x5bd1e995) * 0.06;
-      let ao = 1;
-      const neighborTop = Math.max(
-        topOf(x + 1, y),
-        topOf(x - 1, y),
-        topOf(x, y + 1),
-        topOf(x, y - 1),
-      );
-      if (neighborTop > h) ao = 1 - Math.min(0.45, (neighborTop - h) * 0.9);
-      color
-        .set(TERRAIN_PALETTE[type] ?? TILE_PALETTE[type])
-        .multiplyScalar(jitter * ao);
-      if (type === TILE_TYPES.WATER) color.multiplyScalar(0.78);
-      this.baseColors[index] = color.clone();
-      mesh.setColorAt(index, color);
-      if (type === TILE_TYPES.WATER) this.waterIndices.push(index);
+    this.grid.forEach((x, y) => {
+      this.updateTileInstance(mesh, this.grid.index(x, y), matrix, pos, quat, scale, color);
+      if (this.grid.get(x, y) === TILE_TYPES.WATER) this.waterIndices.push(this.grid.index(x, y));
     });
 
     mesh.instanceMatrix.needsUpdate = true;
@@ -166,6 +137,137 @@ export class TileRenderer {
     this.scene.add(this.terrainMesh);
     this.buildWaterSurface();
     return mesh;
+  }
+
+  /**
+   * One tile's hidden-slab transform + color + base color, shared by the
+   * full build and the incremental patch. Per-instance: palette x jitter x
+   * baked AO (crevices next to taller neighbors). The scratch vectors are
+   * passed in so the per-tile loop allocates nothing.
+   */
+  private updateTileInstance(
+    mesh: THREE.InstancedMesh,
+    index: number,
+    matrix: THREE.Matrix4,
+    pos: THREE.Vector3,
+    quat: THREE.Quaternion,
+    scale: THREE.Vector3,
+    color: THREE.Color,
+  ): void {
+    const { width, height } = this.grid;
+    const cx = width / 2;
+    const cz = height / 2;
+    const x = index % width;
+    const y = Math.floor(index / width);
+    const type = this.grid.get(x, y);
+    const elevation = this.grid.getElevation(x, y);
+    const h = tileHeight(type, elevation);
+    pos.set(x - cx, h / 2, y - cz);
+    scale.set(1, Math.max(h, 0.02), 1);
+    matrix.compose(pos, quat, scale);
+    mesh.setMatrixAt(index, matrix);
+
+    const topOf = (nx: number, ny: number): number => {
+      const t = this.grid.get(nx, ny);
+      return tileHeight(t, this.grid.getElevation(nx, ny));
+    };
+    const jitter = 0.97 + hash2(x, y, this.grid.seed ^ 0x5bd1e995) * 0.06;
+    let ao = 1;
+    const neighborTop = Math.max(
+      topOf(x + 1, y),
+      topOf(x - 1, y),
+      topOf(x, y + 1),
+      topOf(x, y - 1),
+    );
+    if (neighborTop > h) ao = 1 - Math.min(0.45, (neighborTop - h) * 0.9);
+    color
+      .set(TERRAIN_PALETTE[type] ?? TILE_PALETTE[type])
+      .multiplyScalar(jitter * ao);
+    if (type === TILE_TYPES.WATER) color.multiplyScalar(0.78);
+    this.baseColors[index] = color.clone();
+    mesh.setColorAt(index, color);
+  }
+
+  /**
+   * Incrementally update the scene for a few changed tiles, instead of
+   * rebuilding every tile, line, and the whole terrain mesh. Updates the
+   * hidden slab instances and base colors for the changed tiles plus their
+   * neighbours (AO and corner heights blend neighbours), patches the
+   * terrain geometry in place, refreshes the hover surface heights, and
+   * rebuilds the water surface / overlay only when they can have changed.
+   * A full replaceGrid is still the right call for a new world (reset).
+   */
+  patchTiles(grid: SpatialGrid, changedTileIndices: number[]): void {
+    this.grid = grid;
+    if (changedTileIndices.length === 0) return;
+    const { width } = grid;
+
+    // Affected tiles: changed + 8 neighbours (AO and corner heights blend).
+    const affected = new Set<number>();
+    for (const idx of changedTileIndices) {
+      const x = idx % width;
+      const y = Math.floor(idx / width);
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx,
+            ny = y + dy;
+          if (grid.inBounds(nx, ny)) affected.add(grid.index(nx, ny));
+        }
+    }
+
+    // Hidden slab instances + base colors for the affected tiles.
+    const matrix = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const color = new THREE.Color();
+    for (const idx of affected) {
+      this.updateTileInstance(this.tilesMesh, idx, matrix, pos, quat, scale, color);
+    }
+    // The water surface only changes when a water tile appeared or
+    // disappeared. The grid is already patched, so "was water" is read from
+    // the pre-patch water index list, "is water" from the patched grid.
+    let waterChanged = false;
+    for (const idx of changedTileIndices) {
+      const x = idx % width;
+      const y = Math.floor(idx / width);
+      if (grid.get(x, y) === TILE_TYPES.WATER || this.waterIndices.includes(idx)) {
+        waterChanged = true;
+        break;
+      }
+    }
+    this.tilesMesh.instanceMatrix.needsUpdate = true;
+    if (this.tilesMesh.instanceColor) this.tilesMesh.instanceColor.needsUpdate = true;
+
+    // Terrain surface, patched in place (no full geometry rebuild).
+    if (this.terrainMesh) {
+      patchTerrainGeometry(this.terrainMesh.geometry, grid, this.baseColors, changedTileIndices);
+      // Refresh the hover surface heights for the affected tiles.
+      const surfacePositions = this.terrainMesh.geometry.attributes.position;
+      const ids: number[] = this.terrainMesh.geometry.userData.tileIndices;
+      for (const idx of affected) this.surfaceHeights[idx] = 0;
+      for (let i = 0; i < surfacePositions.count; i++) {
+        const id = ids[Math.floor(i / 3)];
+        if (!affected.has(id)) continue;
+        this.surfaceHeights[id] = Math.max(
+          this.surfaceHeights[id] ?? 0,
+          surfacePositions.getY(i),
+        );
+      }
+    }
+
+    // Water surface only when a water tile appeared or disappeared.
+    if (waterChanged) {
+      this.waterIndices = [];
+      grid.forEach((x, y, type) => {
+        if (type === TILE_TYPES.WATER) this.waterIndices.push(grid.index(x, y));
+      });
+      this.buildWaterSurface();
+    }
+
+    // The overlay (if active) is rebuilt by the App's overlay effect, which
+    // runs with the patched resources after this patch — rebuilding it here
+    // would clone the terrain twice with stale coverage data.
   }
 
   /** Translucent animated surface layer over deep water. */

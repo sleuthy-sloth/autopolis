@@ -155,6 +155,9 @@ export function computeCityStats(grid: SpatialGrid, resources: ResourceGrids, ro
     }
   });
 
+  // componentCount() is a full-grid BFS — run it once and reuse the result
+  // (it was previously called twice for the same value).
+  const roadComponents = roadGraph.componentCount();
   return {
     zones: { residential, commercial, industrial },
     infrastructure: {
@@ -162,11 +165,11 @@ export function computeCityStats(grid: SpatialGrid, resources: ResourceGrids, ro
       railTiles,
       powerPlants,
       waterTowers,
-      roadComponents: roadGraph.componentCount(),
+      roadComponents,
     },
     population: residential * 4,
     powerCoverage: zoneTiles > 0 ? poweredZones / zoneTiles : 0,
     waterCoverage: residential > 0 ? wateredResidential / residential : 0,
-    roadComponents: roadGraph.componentCount(),
+    roadComponents,
   };
 }

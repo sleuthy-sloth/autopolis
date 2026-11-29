@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { SpatialGrid, TILE_TYPES } from '@autopolis/core';
+import { SpatialGrid, TILE_TYPES, type TileType } from '@autopolis/core';
 import { DisasterFX, findDisasterDamage } from '../DisasterFX';
 
-function gridWith(tiles: [number, number, number][]): SpatialGrid {
+function gridWith(tiles: [number, number, TileType][]): SpatialGrid {
   const g = new SpatialGrid(8, 8);
   for (const [x, y, type] of tiles) g.set(x, y, type);
   return g;

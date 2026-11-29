@@ -15,12 +15,12 @@
  * built tile to grass, so the diff is a clean disaster signal.
  */
 import * as THREE from 'three';
-import { SpatialGrid, TILE_TYPES } from '@autopolis/core';
+import { SpatialGrid, TILE_TYPES, type TileType } from '@autopolis/core';
 
 export type DisasterKind = 'fire' | 'earthquake' | 'flood';
 
 /** Tile types that count as "built" — if one becomes grass, it was destroyed. */
-const BUILT_TYPES = new Set([
+const BUILT_TYPES: Set<TileType> = new Set([
   TILE_TYPES.ROAD,
   TILE_TYPES.RAIL,
   TILE_TYPES.RESIDENTIAL,

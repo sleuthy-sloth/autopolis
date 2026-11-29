@@ -80,6 +80,16 @@ export class CityScene {
   private frames = 0;
   private fpsWindow = 0;
   private disposed = false;
+  /**
+   * Last pointer/camera the hover raycast ran with. The raycast against
+   * the terrain mesh is the per-frame hot spot, but the hovered tile only
+   * changes when the pointer or the camera moves — when both are still,
+   * the raycast is skipped. (OrbitControls moves the camera while the
+   * user drags, so orbiting still re-raycasts every frame, as it should.)
+   */
+  private lastHoverPointer = new THREE.Vector2(-2, -2);
+  private lastHoverCameraPos = new THREE.Vector3();
+  private lastHoverCameraQuat = new THREE.Quaternion();
 
   constructor(container: HTMLElement, grid: SpatialGrid, callbacks: SceneCallbacks = {}) {
     this.container = container;
@@ -177,7 +187,21 @@ export class CityScene {
     const elapsed = this.timer.getElapsed();
     this.cityLife.update(dt);
     this.controls.update();
-    this.tileRenderer.updateHover(this.inputHandler.raycaster, this.inputHandler.pointer, this.camera);
+    // Hover raycast only when the pointer or the camera moved since the
+    // last raycast — idle frames skip the terrain-mesh raycast entirely.
+    const pointer = this.inputHandler.pointer;
+    const cameraMoved =
+      !this.camera.position.equals(this.lastHoverCameraPos) ||
+      !this.camera.quaternion.equals(this.lastHoverCameraQuat);
+    if (
+      !pointer.equals(this.lastHoverPointer) ||
+      cameraMoved
+    ) {
+      this.tileRenderer.updateHover(this.inputHandler.raycaster, pointer, this.camera);
+      this.lastHoverPointer.copy(pointer);
+      this.lastHoverCameraPos.copy(this.camera.position);
+      this.lastHoverCameraQuat.copy(this.camera.quaternion);
+    }
     this.weatherSystem.animateWater(elapsed, this.tileRenderer);
     this.weatherSystem.update(dt);
     // Disaster FX advance here; the quake offset rides on the camera for
@@ -210,6 +234,9 @@ export class CityScene {
   replaceGrid(grid: SpatialGrid, disasterKind?: DisasterKind): void {
     const damaged = findDisasterDamage(this.grid, grid);
     this.grid = grid;
+    // The terrain mesh is rebuilt — force a hover re-raycast next frame so
+    // the outline re-seats on the new surface under a stationary pointer.
+    this.lastHoverPointer.set(-2, -2);
     this.tileRenderer.replaceGrid(grid);
     this.selection = null;
     this.callbacks.onSelection?.(null);
@@ -238,6 +265,65 @@ export class CityScene {
       }
       const centerX = sx / damaged.length;
       const centerZ = sz / damaged.length;
+      const centerTileX = Math.round(centerX + cx);
+      const centerTileY = Math.round(centerZ + cz);
+      const groundY = tileHeight(
+        this.grid.get(centerTileX, centerTileY),
+        this.grid.getElevation(centerTileX, centerTileY),
+      );
+      this.disasterFX.trigger(
+        disasterKind,
+        new THREE.Vector3(centerX, groundY, centerZ),
+      );
+    }
+  }
+
+  /**
+   * Incrementally update the scene for a few changed tiles (a world:delta),
+   * instead of rebuilding the whole mesh. The terrain surface is patched
+   * in place; the built environment and population choreography are
+   * rebuilt (cheap — a few ms — and they need the new grid for paths and
+   * counts). `damagedTileIndices` are the changed tiles that went from a
+   * built type to grass; when a disaster kind is given, the FX plays at
+   * their centroid, exactly as replaceGrid does for a full sync.
+   */
+  patchGrid(
+    grid: SpatialGrid,
+    changedTileIndices: number[],
+    disasterKind?: DisasterKind,
+    damagedTileIndices?: number[],
+  ): void {
+    this.grid = grid;
+    // The terrain surface changed under the pointer — force a hover
+    // re-raycast next frame so the outline re-seats on the new surface.
+    this.lastHoverPointer.set(-2, -2);
+    this.tileRenderer.patchTiles(grid, changedTileIndices);
+    this.selection = null;
+    this.callbacks.onSelection?.(null);
+
+    // Rebuild the built environment + population choreography for the new grid.
+    for (const mesh of this.structures.meshes) {
+      this.scene.remove(mesh);
+      this.disposeObject(mesh);
+    }
+    this.structures = buildStructures(this.grid);
+    this.scene.add(...this.structures.meshes);
+    this.cityLife.rebuild(this.grid);
+    this.emitLife();
+
+    // Disaster FX: play at the damage centroid when the caller named the
+    // kind and there is damage. No damage (or no kind) means a normal tick.
+    if (disasterKind && damagedTileIndices && damagedTileIndices.length > 0) {
+      const cx = this.grid.width / 2;
+      const cz = this.grid.height / 2;
+      let sx = 0;
+      let sz = 0;
+      for (const idx of damagedTileIndices) {
+        sx += (idx % this.grid.width) - cx;
+        sz += Math.floor(idx / this.grid.width) - cz;
+      }
+      const centerX = sx / damagedTileIndices.length;
+      const centerZ = sz / damagedTileIndices.length;
       const centerTileX = Math.round(centerX + cx);
       const centerTileY = Math.round(centerZ + cz);
       const groundY = tileHeight(

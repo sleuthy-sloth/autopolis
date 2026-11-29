@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SpatialGrid, generateTerrain, type CityStats } from '@autopolis/core';
+import { SpatialGrid, generateTerrain, TILE_TYPES, type CityStats } from '@autopolis/core';
 import { CityScene, type OverlayMode, type SceneStats, type TileSelection, type Weather } from './engine/CityScene';
 import type { DisasterKind } from './engine/DisasterFX';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -40,6 +40,18 @@ export default function App() {
   const pendingDisasterRef = useRef('');
   const [overlay, setOverlay] = useState<OverlayMode>('none');
   const [serverWorld, setServerWorld] = useState<ServerWorld | null>(null);
+  // Ref mirror of serverWorld: handleState is a stable callback, so it
+  // reads the latest resources through this instead of closing over state.
+  const serverWorldRef = useRef<ServerWorld | null>(null);
+  serverWorldRef.current = serverWorld;
+  // Authoritative grid the scene is showing, and the tick it is current at.
+  // Deltas patch this grid in place (same object), so the replaceGrid
+  // effect does not re-run; only a full state swaps the object.
+  const gridRef = useRef<SpatialGrid | null>(null);
+  const lastAppliedTickRef = useRef(-1);
+  // send() lives behind useEngine, which takes handleState — so handleState
+  // reaches it through this ref, set once the hook returns.
+  const sendRef = useRef<(msg: unknown) => void>(() => {});
 
   // Standalone fallback: client-generated terrain (used until/unless the engine is up).
   const localGrid = useMemo(() => {
@@ -51,22 +63,84 @@ export default function App() {
   const activeGrid = serverWorld?.grid ?? localGrid;
 
   const handleState = useCallback((msg: EngineMessage) => {
-    if (!msg.grid) return;
     // lastSavedTick rides along on world:state; type it narrowly here since
     // EngineMessage (useEngine) only declares the fields it interprets itself.
     const raw = msg as EngineMessage & { lastSavedTick?: unknown };
+    const lastSavedTick = typeof raw.lastSavedTick === 'number' ? raw.lastSavedTick : null;
+    const stats = (msg.stats as CityStats | undefined) ?? null;
+    const city = (msg.city as { treasury: number; taxRate: number; weather: Weather } | undefined) ?? null;
+    const events = (msg.events as string[] | undefined) ?? [];
+    const history = (msg.history as HistoryPoint[] | undefined) ?? [];
+
+    if (msg.type === 'world:delta') {
+      // Incremental sync: patch the grid the scene is already showing.
+      // The delta diffs from baseTick; if this client is not at baseTick
+      // (missed a message, connected mid-stream) it cannot apply the patch,
+      // so it asks for a full state instead of diverging silently.
+      const baseTick = typeof msg.baseTick === 'number' ? msg.baseTick : -1;
+      const grid = gridRef.current;
+      if (!grid || baseTick !== lastAppliedTickRef.current) {
+        sendRef.current({ type: 'resync' });
+        return;
+      }
+      const tiles = (msg.tiles as [number, number, number][] | undefined) ?? [];
+      // Damage for the FX: tiles that were a built type and are now grass.
+      // Read the old types BEFORE patching.
+      const damaged: number[] = [];
+      for (const [idx, newType] of tiles) {
+        const oldType = grid.get(idx % grid.width, Math.floor(idx / grid.width));
+        if (oldType >= TILE_TYPES.ROAD && newType === TILE_TYPES.GRASS) damaged.push(idx);
+      }
+      const changed = grid.patch(tiles);
+      lastAppliedTickRef.current = typeof msg.tick === 'number' ? msg.tick : lastAppliedTickRef.current;
+      // Patch the resource coverage arrays the same way (delta carries
+      // [index, value] pairs; a full state replaces them outright).
+      const res = msg.resources as
+        | { power?: [number, number][]; water?: [number, number][] }
+        | undefined;
+      const prevResources = serverWorldRef.current?.resources ?? null;
+      let resources = prevResources;
+      if (res && prevResources) {
+        const power = [...prevResources.power];
+        const water = [...prevResources.water];
+        for (const [i, v] of res.power ?? []) power[i] = v;
+        for (const [i, v] of res.water ?? []) water[i] = v;
+        resources = { power, water };
+      }
+      // Consume a pending disaster kind for the FX, exactly once.
+      const kind = pendingDisasterRef.current as DisasterKind | '';
+      if (kind) {
+        pendingDisasterRef.current = '';
+        setPendingDisaster('');
+      }
+      sceneRef.current?.patchGrid(grid, changed, kind || undefined, damaged.length > 0 ? damaged : undefined);
+      // Same grid object, new stats — the HUD re-renders, the replaceGrid
+      // effect does not (the grid identity never changed).
+      setServerWorld((prev) =>
+        prev
+          ? { ...prev, stats, city, events, history, resources, lastSavedTick }
+          : prev,
+      );
+      return;
+    }
+
+    if (!msg.grid) return;
+    const newGrid = SpatialGrid.deserialize(msg.grid as Parameters<typeof SpatialGrid.deserialize>[0]);
+    gridRef.current = newGrid;
+    lastAppliedTickRef.current = typeof msg.tick === 'number' ? msg.tick : -1;
     setServerWorld({
-      grid: SpatialGrid.deserialize(msg.grid as Parameters<typeof SpatialGrid.deserialize>[0]),
-      stats: (msg.stats as CityStats | undefined) ?? null,
+      grid: newGrid,
+      stats,
       resources: (msg.resources as { power: number[]; water: number[] } | undefined) ?? null,
-      city: (msg.city as { treasury: number; taxRate: number; weather: Weather } | undefined) ?? null,
-      events: (msg.events as string[] | undefined) ?? [],
-      history: (msg.history as HistoryPoint[] | undefined) ?? [],
-      lastSavedTick: typeof raw.lastSavedTick === 'number' ? raw.lastSavedTick : null,
+      city,
+      events,
+      history,
+      lastSavedTick,
     });
   }, []);
 
   const { status, tick, send, godAction, command } = useEngine(undefined, handleState);
+  sendRef.current = send;
 
   // Mount the scene once; grid swaps happen in place via replaceGrid.
   useEffect(() => {

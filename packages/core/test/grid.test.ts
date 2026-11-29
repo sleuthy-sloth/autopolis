@@ -79,4 +79,40 @@ describe('SpatialGrid', () => {
     expect(a.get(0, 0)).toBe(TILE_TYPES.SAND);
     expect(b.get(0, 0)).toBe(TILE_TYPES.WATER);
   });
+
+  it('patch applies [index, type, elevation] triples and reports what changed', () => {
+    const a = new SpatialGrid(4, 4);
+    a.set(1, 1, TILE_TYPES.GRASS);
+    a.setElevation(1, 1, 0.5);
+    const changed = a.patch([
+      [a.index(1, 1), TILE_TYPES.ROAD, 0.5],
+      [a.index(2, 2), TILE_TYPES.FOREST, 0.9],
+      [a.index(1, 1), TILE_TYPES.ROAD, 0.5], // no-op — same value again
+      [9999, TILE_TYPES.WATER, 0], // out of range — ignored
+    ]);
+    expect(changed).toEqual([a.index(1, 1), a.index(2, 2)]);
+    expect(a.get(1, 1)).toBe(TILE_TYPES.ROAD);
+    expect(a.get(2, 2)).toBe(TILE_TYPES.FOREST);
+    // Elevations live in a Float32Array, so compare approximately.
+    expect(a.getElevation(2, 2)).toBeCloseTo(0.9);
+  });
+
+  it('patch is the inverse of a diff: patching a clone with the diff equals the source', () => {
+    const a = new SpatialGrid(8, 8);
+    a.set(2, 3, TILE_TYPES.ROAD);
+    a.set(5, 5, TILE_TYPES.RESIDENTIAL);
+    a.setElevation(5, 5, 0.7);
+    const b = a.clone();
+    b.set(2, 3, TILE_TYPES.GRASS);
+    b.set(5, 5, TILE_TYPES.COMMERCIAL);
+    // Diff b -> a, then patch b back to a.
+    const diff: [number, number, number][] = [];
+    for (let i = 0; i < a.types.length; i++) {
+      if (a.types[i] !== b.types[i] || a.elevations[i] !== b.elevations[i]) {
+        diff.push([i, a.types[i], a.elevations[i]]);
+      }
+    }
+    b.patch(diff);
+    expect(b.equals(a)).toBe(true);
+  });
 });

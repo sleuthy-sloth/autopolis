@@ -15,20 +15,10 @@ export function tileHeight(type: TileType, elevation: number): number {
   // A common datum keeps streets, foundations and vegetation connected.
   // Elevation still reads in natural terrain without creating tall zone pedestals.
   if (type === TILE_TYPES.STONE) return 0.22 + elevation * 0.35;
-  if (
-    (
-      [
-        TILE_TYPES.ROAD,
-        TILE_TYPES.RAIL,
-        TILE_TYPES.RESIDENTIAL,
-        TILE_TYPES.COMMERCIAL,
-        TILE_TYPES.INDUSTRIAL,
-        TILE_TYPES.POWER_PLANT,
-        TILE_TYPES.WATER_TOWER,
-      ] as TileType[]
-    ).includes(type)
-  )
-    return 0.18;
+  // Built types are the contiguous codes ROAD(6)…RAIL(12) — a range check,
+  // not an array alloc + includes() on every call (this runs per tile,
+  // per rebuild, and per corner-height lookup).
+  if (type >= TILE_TYPES.ROAD) return 0.18;
   return 0.14 + elevation * 0.12;
 }
 

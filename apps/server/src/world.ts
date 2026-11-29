@@ -97,6 +97,19 @@ export class World {
   private resources: ResourceGrids;
   private eventState: EventState | null = null;
 
+  /**
+   * The grid + resource coverage as last sent to clients. Delta messages
+   * diff against this snapshot, so a client that has received every
+   * message since its full sync can reconstruct the world from a few
+   * changed tiles instead of the whole grid. Cleared on reset; a full
+   * state message re-establishes it.
+   */
+  private lastSentTypes: Uint8Array | null = null;
+  private lastSentElevations: Float32Array | null = null;
+  private lastSentPower: Float32Array | null = null;
+  private lastSentWater: Float32Array | null = null;
+  private lastSentTick = -1;
+
   constructor(seed: number, width = 64, height = 64) {
     this.seed = seed;
     this.grid = new SpatialGrid(width, height);
@@ -147,6 +160,12 @@ export class World {
     this.tick = 0;
     this.lastSavedTick = null;
     this.lastSavedAt = null;
+    // The world is new — no client has this grid, so drop the delta base.
+    this.lastSentTypes = null;
+    this.lastSentElevations = null;
+    this.lastSentPower = null;
+    this.lastSentWater = null;
+    this.lastSentTick = -1;
     this.grid.fill(TILE_TYPES.GRASS);
     this.grid.elevations.fill(0);
     generateTerrain(this.grid, { seed: this.seed });
@@ -447,6 +466,7 @@ export class World {
 
   /** Full client-sync payload — grid + stats + resource coverage + city ledger. */
   stateMessage(): Record<string, unknown> {
+    this.snapshotLastSent();
     return {
       type: 'world:state',
       tick: this.tick,
@@ -461,6 +481,65 @@ export class World {
       },
       lastSavedTick: this.lastSavedTick,
     };
+  }
+
+  /**
+   * Incremental client-sync payload — only the tiles and resource cells
+   * that changed since the last message was sent. A client that received
+   * the full state (or the previous delta) at `baseTick` patches its grid
+   * with `tiles` and its coverage arrays with `resources`, and is then
+   * current at `tick`. Falls back to a full state when there is no base
+   * snapshot yet (no client has ever been synced).
+   */
+  deltaMessage(): Record<string, unknown> {
+    if (
+      this.lastSentTypes === null ||
+      this.lastSentElevations === null ||
+      this.lastSentPower === null ||
+      this.lastSentWater === null
+    ) {
+      return this.stateMessage();
+    }
+    const baseTick = this.lastSentTick;
+    const tiles: [number, number, number][] = [];
+    const { types, elevations } = this.grid;
+    for (let i = 0; i < types.length; i++) {
+      if (types[i] !== this.lastSentTypes[i] || elevations[i] !== this.lastSentElevations[i]) {
+        tiles.push([i, types[i], elevations[i]]);
+      }
+    }
+    const power: [number, number][] = [];
+    const water: [number, number][] = [];
+    for (let i = 0; i < this.resources.power.length; i++) {
+      if (this.resources.power[i] !== this.lastSentPower[i]) {
+        power.push([i, this.resources.power[i]]);
+      }
+      if (this.resources.water[i] !== this.lastSentWater[i]) {
+        water.push([i, this.resources.water[i]]);
+      }
+    }
+    this.snapshotLastSent();
+    return {
+      type: 'world:delta',
+      tick: this.tick,
+      baseTick,
+      tiles,
+      resources: { power, water },
+      stats: this.stats,
+      city: { treasury: this.treasury, taxRate: this.taxRate, weather: this.weather },
+      events: this.events.slice(0, 8),
+      history: this.history.slice(-HISTORY_CAP),
+      lastSavedTick: this.lastSavedTick,
+    };
+  }
+
+  /** Record the current grid + coverage as the last state sent to clients. */
+  private snapshotLastSent(): void {
+    this.lastSentTypes = new Uint8Array(this.grid.types);
+    this.lastSentElevations = new Float32Array(this.grid.elevations);
+    this.lastSentPower = new Float32Array(this.resources.power);
+    this.lastSentWater = new Float32Array(this.resources.water);
+    this.lastSentTick = this.tick;
   }
 
   health(): Record<string, unknown> {

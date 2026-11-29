@@ -335,3 +335,76 @@ describe('city events', () => {
     expect(districtName(2, 2, 64, 64)).toBe('the northwest district');
   });
 });
+
+describe('delta messages', () => {
+  it('delta after a full state carries only the tiles that changed', () => {
+    const world = new World(1337);
+    const full = world.stateMessage();
+    const base = world.grid.clone();
+    // Advance until the grid mutates, then diff.
+    let changed = false;
+    for (let i = 0; i < 40 && !changed; i++) changed = world.step();
+    expect(changed).toBe(true);
+    const delta = world.deltaMessage() as {
+      type: string;
+      baseTick: number;
+      tick: number;
+      tiles: [number, number, number][];
+    };
+    expect(delta.type).toBe('world:delta');
+    expect(delta.baseTick).toBe((full as { tick: number }).tick);
+    expect(delta.tick).toBe(world.tick);
+    expect(delta.tiles.length).toBeGreaterThan(0);
+    expect(delta.tiles.length).toBeLessThan(4096);
+    // Applying the delta to the base reconstructs the current grid.
+    const patched = base.clone();
+    patched.patch(delta.tiles);
+    expect(patched.equals(world.grid)).toBe(true);
+  });
+
+  it('a no-change tick produces an empty tile list', () => {
+    const world = new World(1337);
+    world.stateMessage();
+    // Force a tick that does not mutate the grid (step until a quiet tick).
+    let delta: { tiles: unknown[] } | null = null;
+    for (let i = 0; i < 60; i++) {
+      const changed = world.step();
+      if (!changed) {
+        delta = world.deltaMessage() as { tiles: unknown[] };
+        break;
+      }
+      world.deltaMessage(); // keep the base current while hunting for a quiet tick
+    }
+    expect(delta).not.toBeNull();
+    expect(delta!.tiles).toHaveLength(0);
+  });
+
+  it('delta falls back to a full state when there is no base (fresh world, after reset)', () => {
+    const world = new World(1337);
+    // No stateMessage sent yet — no base snapshot.
+    const first = world.deltaMessage();
+    expect(first.type).toBe('world:state');
+    // After a reset the base is cleared, so the next delta is a full state.
+    world.reset(4242);
+    const afterReset = world.deltaMessage();
+    expect(afterReset.type).toBe('world:state');
+    // Once a full state has been sent, deltas resume.
+    world.stateMessage();
+    world.step();
+    expect(world.deltaMessage().type).toBe('world:delta');
+  });
+
+  it('resource diffs are a small subset of the coverage arrays', () => {
+    const world = new World(1337);
+    world.stateMessage();
+    let changed = false;
+    for (let i = 0; i < 40 && !changed; i++) changed = world.step();
+    expect(changed).toBe(true);
+    const delta = world.deltaMessage() as {
+      resources: { power: [number, number][]; water: [number, number][] };
+    };
+    // A power/water change touches a neighbourhood, not the whole grid.
+    expect(delta.resources.power.length).toBeLessThan(4096);
+    expect(delta.resources.water.length).toBeLessThan(4096);
+  });
+});

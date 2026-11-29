@@ -63,6 +63,7 @@ describe('WebSocket reset seed', () => {
     const resets: (number | undefined)[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: (seed) => {
         resets.push(seed);
       },
@@ -80,6 +81,7 @@ describe('WebSocket reset seed', () => {
     const resets: (number | undefined)[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: (seed) => {
         resets.push(seed);
       },
@@ -99,6 +101,7 @@ describe('WebSocket god-action validation', () => {
     const received: AgentAction[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: () => {},
       onGodAction: (a) => {
         received.push(a);
@@ -130,6 +133,7 @@ describe('WebSocket god-action validation', () => {
     const received: AgentAction[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: () => {},
       onGodAction: (a) => {
         received.push(a);
@@ -155,6 +159,7 @@ describe('WebSocket god-action validation', () => {
     const received: AgentAction[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: () => {},
       onGodAction: (a) => {
         received.push(a);
@@ -197,6 +202,7 @@ describe('WebSocket god-action validation', () => {
     const received: AgentAction[] = [];
     const { port } = await startServer({
       onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
       onReset: () => {},
       onGodAction: (a) => {
         received.push(a);
@@ -220,5 +226,26 @@ describe('WebSocket god-action validation', () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     expect(received).toHaveLength(1);
+  });
+});
+
+describe('WebSocket resync', () => {
+  it('a resync request gets a fresh full state on just that socket', async () => {
+    let tick = 0;
+    const { port } = await startServer({
+      onConnect: () => ({ tick: tick++ }),
+      onResync: () => ({ tick: 99 }),
+      onReset: () => {},
+      onGodAction: () => {},
+      onCommand: () => {},
+    });
+    const ws = await connect(port);
+    const first = await nextMessage(ws);
+    expect(first.type).toBe('world:state');
+    expect(first.tick).toBe(0);
+    ws.send(JSON.stringify({ type: 'resync' }));
+    const second = await nextMessage(ws);
+    expect(second.type).toBe('world:state');
+    expect(second.tick).toBe(99);
   });
 });

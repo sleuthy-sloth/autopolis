@@ -5,7 +5,11 @@ export type ServerStatus = 'connecting' | 'connected' | 'reconnecting' | 'offlin
 export interface EngineMessage {
   type?: string;
   tick?: number;
+  /** world:delta only — the tick this delta diffs from. */
+  baseTick?: number;
   grid?: unknown;
+  /** world:delta only — [index, type, elevation] triples that changed. */
+  tiles?: unknown;
   stats?: unknown;
   resources?: unknown;
   city?: unknown;
@@ -93,9 +97,9 @@ export function useEngine(
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data as string) as EngineMessage;
-          if ((msg.type === 'tick' || msg.type === 'world:state') &&
+          if ((msg.type === 'tick' || msg.type === 'world:state' || msg.type === 'world:delta') &&
               typeof msg.tick === 'number' && Number.isFinite(msg.tick)) setTick(msg.tick);
-          if (msg.type === 'world:state') onStateRef.current(msg);
+          if (msg.type === 'world:state' || msg.type === 'world:delta') onStateRef.current(msg);
         } catch {
           malformedRef.current += 1;
           const preview = String(ev.data).slice(0, 80).replace(/\s+/g, ' ');

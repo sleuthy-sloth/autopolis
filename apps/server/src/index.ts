@@ -84,6 +84,7 @@ const server = http.createServer((req, res) => {
 
 const broadcast = attachWs(server, {
   onConnect: () => world.stateMessage(),
+  onResync: () => world.stateMessage(),
   onReset: (seed) => {
     world.reset(seed);
     broadcast(world.stateMessage());
@@ -91,27 +92,28 @@ const broadcast = attachWs(server, {
   onGodAction: (action) => {
     const godAction = { ...action, agent_id: 'god' };
     world.applyAction(godAction);
-    broadcast(world.stateMessage());
+    broadcast(world.deltaMessage());
   },
   onCommand: (command, amount, value) => {
     if (command === 'grant' && typeof amount === 'number' && amount > 0) {
       world.treasury += amount;
       world.logEvent(`🏛 God: treasury boosted by ${Math.round(amount).toLocaleString()}¤`);
-      broadcast(world.stateMessage());
+      broadcast(world.deltaMessage());
     } else if (command === 'weather' && value) {
-      if (world.setWeather(String(value))) broadcast(world.stateMessage());
+      if (world.setWeather(String(value))) broadcast(world.deltaMessage());
     } else if (command === 'disaster' && value) {
-      if (world.disaster(String(value))) broadcast(world.stateMessage());
+      if (world.disaster(String(value))) broadcast(world.deltaMessage());
     } else if (command === 'save') {
       // Manual snapshot — failures are still news so the client sees them.
       if (!world.save()) {
         world.logEvent('⚠️ Snapshot save failed — see server logs.');
       }
-      broadcast(world.stateMessage());
+      broadcast(world.deltaMessage());
     } else if (command === 'load') {
       if (!world.load()) {
         world.logEvent(`⚠️ Snapshot load failed — no save at ${savePathFor(world.seed)}.`);
       }
+      // A load can replace the whole world — full sync, not a delta.
       broadcast(world.stateMessage());
     }
   },
@@ -119,7 +121,7 @@ const broadcast = attachWs(server, {
 
 setInterval(() => {
   const changed = world.step();
-  if (changed) broadcast(world.stateMessage());
+  if (changed) broadcast(world.deltaMessage());
   else broadcast({ type: 'tick', tick: world.tick });
 
   // Async agent turn — never blocks the 1 Hz loop.
@@ -130,7 +132,7 @@ setInterval(() => {
       .then(() => {
         // Broadcast after every decision so the newsfeed stays fresh — even
         // failures are news (the event log changed even if the grid didn't).
-        broadcast(world.stateMessage());
+        broadcast(world.deltaMessage());
       })
       .catch((err) => {
         // Fallible decide() paths (bad LLM output, upstream timeouts) must
