@@ -44,6 +44,41 @@ describe('World agent integration', () => {
     expect(w.events[0]).toContain('invalid zone');
   });
 
+  it('rejects actions the treasury cannot afford and changes nothing', () => {
+    // Fresh world (tick 0): the centre tile is undeveloped land, so the only
+    // reason this build can fail is the treasury.
+    const w = new World(1337);
+    w.treasury = 50; // a structure costs 200
+    const r = w.applyAction(
+      makeAction({
+        agent_id: 'city_planner_01',
+        action: 'BUILD_STRUCTURE',
+        coordinates: { from: [32, 32], to: [0, 0] },
+        metadata: { structure: 'POWER_PLANT' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('insufficient treasury');
+    expect(w.treasury).toBe(50);
+    expect(w.grid.get(32, 32)).not.toBe(TILE_TYPES.POWER_PLANT);
+  });
+
+  it('treasury never goes negative on a large zoning', () => {
+    const w = worldAt(130);
+    w.treasury = 100; // a 10×10 zoning costs 500
+    const r = w.applyAction(
+      makeAction({
+        agent_id: 'city_planner_01',
+        action: 'SET_ZONING',
+        coordinates: { from: [30, 30], to: [39, 39] },
+        metadata: { zone: 'RESIDENTIAL' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(w.treasury).toBe(100);
+    expect(w.treasury).toBeGreaterThanOrEqual(0);
+  });
+
   it('applies tax rate changes', () => {
     const w = worldAt(10);
     w.applyAction(

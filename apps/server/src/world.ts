@@ -265,7 +265,10 @@ export class World {
    * if the grid changed. Failures are recorded too (agents should see them).
    */
   applyAction(action: AgentAction): ExecutionResult {
-    const result = new ActionExecutor(this.grid).execute(action);
+    // The executor enforces affordability against the live treasury BEFORE
+    // mutating the grid, so a rejected action leaves no partial mutation and
+    // the treasury can never go negative from an action.
+    const result = new ActionExecutor(this.grid, this.treasury).execute(action);
     if (result.ok) {
       if (action.action === 'ADJUST_TAX_RATE') {
         this.taxRate = Number(action.metadata.tax_rate);

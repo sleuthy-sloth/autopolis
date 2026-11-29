@@ -7,10 +7,15 @@
  *       { type: 'god', action }      — a human-issued AgentAction (same contract
  *                                      the LLM agents use; agent_id 'god')
  *       { type: 'command', command, amount } — god-mode commands ('grant')
+ *
+ * Inbound actions are validated against the same Zod contract the LLM
+ * pipeline uses — a malformed god action gets a structured error reply and
+ * is never applied, so a bad client frame cannot crash the server or mutate
+ * the world. Frames larger than MAX_PAYLOAD are rejected by the socket.
  */
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
-import type { AgentAction } from '@autopolis/core';
+import { AgentActionSchema, type AgentAction } from '@autopolis/core';
 
 export interface WsHandlers {
   onConnect: () => unknown;
@@ -19,8 +24,11 @@ export interface WsHandlers {
   onCommand: (command: string, amount?: number, value?: string) => void;
 }
 
+/** Largest inbound frame accepted (god actions and commands are tiny JSON). */
+export const MAX_PAYLOAD = 1024 * 1024; // 1 MB
+
 export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) => void {
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD });
   const clients = new Set<WebSocket>();
 
   wss.on('connection', (socket) => {
@@ -42,7 +50,21 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
       if (msg.type === 'reset') {
         handlers.onReset();
       } else if (msg.type === 'god') {
-        handlers.onGodAction(msg.action as AgentAction);
+        // Validate against the agent action contract before dispatch — the
+        // god path must not bypass the Zod check the LLM path goes through.
+        const parsed = AgentActionSchema.safeParse(msg.action);
+        if (!parsed.success) {
+          malformed += 1;
+          const details = parsed.error.issues
+            .map((i) => `${i.path.join('.')}: ${i.message}`)
+            .join('; ');
+          console.warn(`[autopolis:ws] dropped invalid god action #${malformed}: ${details}`);
+          socket.send(
+            JSON.stringify({ type: 'error', error: 'invalid action', details }),
+          );
+          return;
+        }
+        handlers.onGodAction(parsed.data);
       } else if (msg.type === 'command') {
         handlers.onCommand(String(msg.command ?? ''), Number(msg.amount ?? 0), msg.value !== undefined ? String(msg.value) : undefined);
       }

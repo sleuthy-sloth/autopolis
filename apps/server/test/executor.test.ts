@@ -117,4 +117,101 @@ describe('ActionExecutor', () => {
       ).ok,
     ).toBe(false);
   });
+
+  it('rejects zoning regions larger than the area cap', () => {
+    const g = new SpatialGrid(30, 30);
+    const ex = new ActionExecutor(g);
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'SET_ZONING',
+        coordinates: { from: [0, 0], to: [20, 20] }, // 21×21 = 441 tiles > 400
+        metadata: { zone: 'RESIDENTIAL' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('too large');
+    // Nothing was zoned — the rejection happens before any mutation.
+    expect(g.get(0, 0)).toBe(TILE_TYPES.GRASS);
+    expect(g.get(10, 10)).toBe(TILE_TYPES.GRASS);
+  });
+
+  it('rejects zoning with out-of-bounds endpoints', () => {
+    const ex = new ActionExecutor(emptyGrid()); // 20×20
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'SET_ZONING',
+        coordinates: { from: [0, 0], to: [25, 25] },
+        metadata: { zone: 'RESIDENTIAL' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('out of bounds');
+  });
+
+  it('rejects a structure the treasury cannot afford and changes nothing', () => {
+    const g = emptyGrid();
+    const ex = new ActionExecutor(g, 100); // structure costs 200
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'BUILD_STRUCTURE',
+        coordinates: { from: [5, 5], to: [0, 0] },
+        metadata: { structure: 'POWER_PLANT' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('insufficient treasury');
+    expect(g.get(5, 5)).toBe(TILE_TYPES.GRASS);
+  });
+
+  it('rejects a road the treasury cannot afford and paves nothing', () => {
+    const g = emptyGrid();
+    const ex = new ActionExecutor(g, 50); // 5-tile road costs 50+; use a longer one
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'EXTEND_ROAD',
+        coordinates: { from: [2, 2], to: [12, 2] },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('insufficient treasury');
+    expect(g.get(2, 2)).toBe(TILE_TYPES.GRASS);
+    expect(g.get(12, 2)).toBe(TILE_TYPES.GRASS);
+  });
+
+  it('rejects a zoning the treasury cannot afford and zones nothing', () => {
+    const g = emptyGrid();
+    const ex = new ActionExecutor(g, 40); // 3×3 region costs 45
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'SET_ZONING',
+        coordinates: { from: [5, 5], to: [7, 7] },
+        metadata: { zone: 'RESIDENTIAL' },
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('insufficient treasury');
+    expect(g.get(5, 5)).toBe(TILE_TYPES.GRASS);
+    expect(g.get(7, 7)).toBe(TILE_TYPES.GRASS);
+  });
+
+  it('allows an affordable action when a treasury is supplied', () => {
+    const g = emptyGrid();
+    const ex = new ActionExecutor(g, 500);
+    const r = ex.execute(
+      makeAction({
+        agent_id: 'p',
+        action: 'BUILD_STRUCTURE',
+        coordinates: { from: [5, 5], to: [0, 0] },
+        metadata: { structure: 'POWER_PLANT' },
+      }),
+    );
+    expect(r.ok).toBe(true);
+    expect(r.cost).toBe(200);
+    expect(g.get(5, 5)).toBe(TILE_TYPES.POWER_PLANT);
+  });
 });
