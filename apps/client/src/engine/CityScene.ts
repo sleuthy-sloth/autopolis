@@ -19,10 +19,11 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SpatialGrid, type TileType } from '@autopolis/core';
 import { CityLife } from './entities';
-import { buildStructures, type Structures } from './structures';
+import { buildStructures, tileHeight, type Structures } from './structures';
 import { TileRenderer } from './TileRenderer';
 import { WeatherSystem } from './WeatherSystem';
 import { InputHandler } from './InputHandler';
+import { DisasterFX, findDisasterDamage, type DisasterKind } from './DisasterFX';
 
 export type Weather = 'clear' | 'rain' | 'storm';
 
@@ -71,6 +72,7 @@ export class CityScene {
   private readonly tileRenderer: TileRenderer;
   private readonly weatherSystem: WeatherSystem;
   private readonly inputHandler: InputHandler;
+  private readonly disasterFX: DisasterFX;
   private readonly composer: EffectComposer;
   private readonly bloom: UnrealBloomPass;
   private readonly timer = new THREE.Timer();
@@ -148,6 +150,7 @@ export class CityScene {
     this.tileRenderer = new TileRenderer(this.scene, this.renderer.domElement, this.grid);
     this.structures = buildStructures(this.grid);
     this.cityLife = new CityLife(this.scene, this.grid);
+    this.disasterFX = new DisasterFX(this.scene);
     // Debug/verification hook — lets the console sample live entity positions.
     (window as unknown as Record<string, unknown>).__autopolisLife = this.cityLife;
     this.scene.add(...this.structures.meshes);
@@ -177,7 +180,12 @@ export class CityScene {
     this.tileRenderer.updateHover(this.inputHandler.raycaster, this.inputHandler.pointer, this.camera);
     this.weatherSystem.animateWater(elapsed, this.tileRenderer);
     this.weatherSystem.update(dt);
+    // Disaster FX advance here; the quake offset rides on the camera for
+    // this frame only, then comes straight off so OrbitControls never sees it.
+    const shake = this.disasterFX.update(dt);
+    if (shake.lengthSq() > 0) this.camera.position.add(shake);
     this.composer.render();
+    if (shake.lengthSq() > 0) this.camera.position.sub(shake);
 
     this.frames++;
     if (elapsed - this.fpsWindow >= 0.5) {
@@ -196,9 +204,11 @@ export class CityScene {
   /**
    * Swap in a new authoritative grid (server state). Rebuilds tile geometry in
    * place — camera, controls, and lighting are untouched, so god-mode watching
-   * is never interrupted by city updates.
+   * is never interrupted by city updates. When `disasterKind` is given and
+   * the diff shows destroyed tiles, the disaster FX plays at the damage site.
    */
-  replaceGrid(grid: SpatialGrid): void {
+  replaceGrid(grid: SpatialGrid, disasterKind?: DisasterKind): void {
+    const damaged = findDisasterDamage(this.grid, grid);
     this.grid = grid;
     this.tileRenderer.replaceGrid(grid);
     this.selection = null;
@@ -213,6 +223,32 @@ export class CityScene {
     this.scene.add(...this.structures.meshes);
     this.cityLife.rebuild(this.grid);
     this.emitLife();
+
+    // Disaster FX: if the diff found destroyed tiles and the caller named
+    // the kind, play the effect at the damage centroid. No damage (or no
+    // kind) means a normal tick — nothing plays.
+    if (disasterKind && damaged.length > 0) {
+      const cx = this.grid.width / 2;
+      const cz = this.grid.height / 2;
+      let sx = 0;
+      let sz = 0;
+      for (const t of damaged) {
+        sx += t.x - cx;
+        sz += t.y - cz;
+      }
+      const centerX = sx / damaged.length;
+      const centerZ = sz / damaged.length;
+      const centerTileX = Math.round(centerX + cx);
+      const centerTileY = Math.round(centerZ + cz);
+      const groundY = tileHeight(
+        this.grid.get(centerTileX, centerTileY),
+        this.grid.getElevation(centerTileX, centerTileY),
+      );
+      this.disasterFX.trigger(
+        disasterKind,
+        new THREE.Vector3(centerX, groundY, centerZ),
+      );
+    }
   }
 
   private emitLife(): void {
@@ -243,6 +279,7 @@ export class CityScene {
     this.inputHandler.dispose();
 
     this.cityLife.dispose(this.scene);
+    this.disasterFX.dispose();
     this.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

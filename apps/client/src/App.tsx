@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SpatialGrid, generateTerrain, type CityStats } from '@autopolis/core';
 import { CityScene, type OverlayMode, type SceneStats, type TileSelection, type Weather } from './engine/CityScene';
+import type { DisasterKind } from './engine/DisasterFX';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { CityControls } from './ui/CityControls';
 import { HelpPanel, readHelpPreference, dismissHelpPreference } from './ui/HelpPanel';
@@ -33,6 +34,10 @@ export default function App() {
   const [activePanel, setActivePanel] = useState<PanelName | null>(() => readHelpPreference() ? 'help' : null);
   const [confirmation, setConfirmation] = useState<'new-city' | 'load' | 'disaster' | null>(null);
   const [pendingDisaster, setPendingDisaster] = useState('');
+  // Ref mirror of pendingDisaster: the replaceGrid effect reads it when the
+  // disastered grid arrives (async), so the kind is consumed exactly once
+  // without re-running the effect when the dialog state changes.
+  const pendingDisasterRef = useRef('');
   const [overlay, setOverlay] = useState<OverlayMode>('none');
   const [serverWorld, setServerWorld] = useState<ServerWorld | null>(null);
 
@@ -80,7 +85,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    sceneRef.current?.replaceGrid(activeGrid);
+    // Hand the pending disaster kind to the scene so it can play the FX at
+    // the damage site; consumed once, then cleared.
+    const kind = pendingDisasterRef.current as DisasterKind | '';
+    sceneRef.current?.replaceGrid(activeGrid, kind || undefined);
+    if (kind) {
+      pendingDisasterRef.current = '';
+      setPendingDisaster('');
+    }
   }, [activeGrid]);
 
   useEffect(() => {
@@ -154,7 +166,7 @@ export default function App() {
     activePanel === 'intervene' ? <GodPanel disabled={status !== 'connected' || !serverWorld?.city} grid={activeGrid}
       taxRate={serverWorld?.city?.taxRate ?? null} weather={serverWorld?.city?.weather ?? 'clear'}
       onAction={godActionHandler} onGrant={grantTreasury} onWeather={setWeather}
-      onDisaster={kind => { setPendingDisaster(kind); setConfirmation('disaster'); }} /> : null;
+      onDisaster={kind => { setPendingDisaster(kind); pendingDisasterRef.current = kind; setConfirmation('disaster'); }} /> : null;
 
   return (
     <div className="app">
@@ -167,7 +179,7 @@ export default function App() {
         title={confirmation === 'new-city' ? 'Start a new city?' : confirmation === 'load' ? 'Load your saved city?' : `Trigger ${pendingDisaster}?`}
         description={confirmation === 'disaster' ? 'This damages the current city and costs treasury funds.' : 'This replaces the current world. Unsaved progress may be lost.'}
         confirmLabel={confirmation === 'new-city' ? 'New city' : confirmation === 'load' ? 'Load saved city' : `Trigger ${pendingDisaster}`}
-        onCancel={() => setConfirmation(null)}
+        onCancel={() => { setConfirmation(null); setPendingDisaster(''); pendingDisasterRef.current = ''; }}
         onFocusFallback={() => document.querySelector<HTMLButtonElement>('[data-nav="city"]')?.focus()}
         onConfirm={() => {
           if (confirmation === 'new-city') newSeed();
