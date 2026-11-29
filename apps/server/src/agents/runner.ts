@@ -7,7 +7,6 @@
  * world.applyAction → broadcast.
  */
 import {
-  parseAgentAction,
   type AgentAction,
   type CityBriefing,
 } from '@autopolis/core';

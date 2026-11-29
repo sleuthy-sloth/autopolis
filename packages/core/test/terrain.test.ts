@@ -4,7 +4,6 @@ import {
   generateTerrain,
   biomeForSeed,
   TILE_TYPES,
-  type Biome,
 } from '../src';
 
 function waterFraction(grid: SpatialGrid, edge: 'N' | 'E' | 'S' | 'W'): number {

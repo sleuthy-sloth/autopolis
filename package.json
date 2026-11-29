@@ -11,13 +11,15 @@
     "dev": "concurrently -n engine,viewport -c blue,green \"npm run dev:server\" \"npm run dev:client\"",
     "dev:client": "npm run dev -w @autopolis/client",
     "dev:server": "npm run dev -w @autopolis/server",
-    "build": "npm run build -w @autopolis/client && npm run typecheck -w @autopolis/server",
+    "build": "npm run typecheck && npm run build -w @autopolis/client",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test -w @autopolis/core && npm run test -w @autopolis/server"
+    "test": "npm run test -w @autopolis/core && npm run test -w @autopolis/server && npm run test -w @autopolis/client",
+    "lint": "oxlint"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
     "concurrently": "^10.0.4",
+    "oxlint": "^1.95.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10"
   }

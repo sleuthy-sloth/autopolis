@@ -84,8 +84,6 @@ export class CityScene {
     this.grid = grid;
     this.callbacks = callbacks;
     const { width, height } = grid;
-    const cx = width / 2;
-    const cz = height / 2;
     const extent = Math.max(width, height);
 
     // Renderer

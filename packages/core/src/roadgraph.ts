@@ -100,8 +100,6 @@ export class RoadGraph {
         seen[i] = 1;
         for (let head = 0; head < queue.length; head++) {
           const cur = queue[head];
-          const x = cur % this.width;
-          const y = Math.floor(cur / this.width);
           for (const nb of this.adj.get(cur) ?? []) {
             if (!seen[nb]) {
               seen[nb] = 1;
