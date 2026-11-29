@@ -3,7 +3,9 @@
  *
  * Out:  `world:state` (full sync on connect + when the grid changes),
  *       `tick` heartbeats at 1 Hz.
- * In:   { type: 'reset' }            — reseed the world
+ * In:   { type: 'reset', seed? }      — reseed the world (seed optional;
+ *                                      the viewport sends the seed it picked,
+ *                                      otherwise the next seed in sequence)
  *       { type: 'god', action }      — a human-issued AgentAction (same contract
  *                                      the LLM agents use; agent_id 'god')
  *       { type: 'command', command, amount } — god-mode commands ('grant')
@@ -19,7 +21,7 @@ import { AgentActionSchema, type AgentAction } from '@autopolis/core';
 
 export interface WsHandlers {
   onConnect: () => unknown;
-  onReset: () => void;
+  onReset: (seed?: number) => void;
   onGodAction: (action: AgentAction) => void;
   onCommand: (command: string, amount?: number, value?: string) => void;
 }
@@ -48,7 +50,11 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
         return;
       }
       if (msg.type === 'reset') {
-        handlers.onReset();
+        // The viewport sends the seed it generated, so client and server
+        // reseed to the same world. A bare reset (or a non-integer seed)
+        // falls through to the world's deterministic next-seed rule.
+        const seed = typeof msg.seed === 'number' ? msg.seed : undefined;
+        handlers.onReset(seed);
       } else if (msg.type === 'god') {
         // Validate against the agent action contract before dispatch — the
         // god path must not bypass the Zod check the LLM path goes through.

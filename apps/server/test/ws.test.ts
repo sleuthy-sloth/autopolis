@@ -58,6 +58,42 @@ function nextMessage(ws: WebSocket): Promise<Record<string, unknown>> {
   });
 }
 
+describe('WebSocket reset seed', () => {
+  it('passes the client-supplied seed through to onReset', async () => {
+    const resets: (number | undefined)[] = [];
+    const { port } = await startServer({
+      onConnect: () => ({ tick: 0 }),
+      onReset: (seed) => {
+        resets.push(seed);
+      },
+      onGodAction: () => {},
+      onCommand: () => {},
+    });
+    const ws = await connect(port);
+    await nextMessage(ws); // consume the world:state sent on connect
+    ws.send(JSON.stringify({ type: 'reset', seed: 4242 }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(resets).toEqual([4242]);
+  });
+
+  it('a bare reset reaches onReset with no seed', async () => {
+    const resets: (number | undefined)[] = [];
+    const { port } = await startServer({
+      onConnect: () => ({ tick: 0 }),
+      onReset: (seed) => {
+        resets.push(seed);
+      },
+      onGodAction: () => {},
+      onCommand: () => {},
+    });
+    const ws = await connect(port);
+    await nextMessage(ws); // consume the world:state sent on connect
+    ws.send(JSON.stringify({ type: 'reset' }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(resets).toEqual([undefined]);
+  });
+});
+
 describe('WebSocket god-action validation', () => {
   it('dispatches a valid god action to the handler', async () => {
     const received: AgentAction[] = [];

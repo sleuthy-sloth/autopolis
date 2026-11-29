@@ -132,9 +132,18 @@ export class World {
     return changed;
   }
 
-  /** Reseed the world (god-mode "New Seed"). Deterministic from the new seed onward. */
-  reset(): void {
-    this.seed = Math.floor(Math.random() * 1_000_000_000);
+  /**
+   * Reseed the world (god-mode "New Seed"). Deterministic: the new seed is
+   * either the one supplied by the caller (the viewport sends the seed it
+   * generated, so client and server agree) or, when none is supplied, the
+   * next seed in sequence from the current one — never Math.random(), so a
+   * reset is replayable from the same starting state.
+   */
+  reset(seed?: number): void {
+    this.seed =
+      Number.isInteger(seed) && (seed as number) >= 0 && (seed as number) < 1_000_000_000
+        ? (seed as number)
+        : (this.seed + 1) % 1_000_000_000;
     this.tick = 0;
     this.lastSavedTick = null;
     this.lastSavedAt = null;
@@ -323,7 +332,10 @@ export class World {
     const cx = width / 2;
     const cy = height / 2;
     const destroyed = new Set<number>();
-    const rng = mulberry32((this.seed ^ this.tick) >>> 0);
+    // Mix the kind into the stream: (seed ^ tick) alone made a fire and an
+    // earthquake on the same tick draw the identical damage pattern.
+    const kindSalt = kind === 'fire' ? 0xf17e : kind === 'earthquake' ? 0xea97 : 0xf100;
+    const rng = mulberry32((this.seed ^ this.tick ^ kindSalt) >>> 0);
     const targets = kind === 'flood' ? this.coastalZoneTiles() : null;
     const budget = kind === 'fire' ? 30 : kind === 'earthquake' ? 24 : 20;
 

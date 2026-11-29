@@ -3,7 +3,7 @@
  *
  * HTTP:  GET /health → JSON engine status + city stats
  * WS:    world:state on connect/grid-change, tick heartbeats at 1 Hz;
- *        accepts { type: 'reset' } and god commands ('grant', 'weather',
+ *        accepts { type: 'reset', seed? } and god commands ('grant', 'weather',
  *        'disaster', 'save', 'load') from clients
  *
  * Persistence: the city is snapshotted to data/city-<seed>.json on command
@@ -84,8 +84,8 @@ const server = http.createServer((req, res) => {
 
 const broadcast = attachWs(server, {
   onConnect: () => world.stateMessage(),
-  onReset: () => {
-    world.reset();
+  onReset: (seed) => {
+    world.reset(seed);
     broadcast(world.stateMessage());
   },
   onGodAction: (action) => {

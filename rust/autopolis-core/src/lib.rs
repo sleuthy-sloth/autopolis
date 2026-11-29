@@ -1,9 +1,15 @@
 //! autopolis-core — deterministic city simulation core.
 //!
 //! A faithful Rust port of the TypeScript simulation core in
-//! `packages/core/src/` of the Autopolis project. Every algorithm, constant,
-//! and order of operations mirrors the TS reference implementation so the two
-//! produce byte-identical worlds for the same (seed, tick) inputs.
+//! `packages/core/src/` of the Autopolis project — the deterministic grid,
+//! terrain, noise, development, resources, road graph, and pathfinding.
+//! Every algorithm, constant, and order of operations mirrors the TS
+//! reference implementation so the two produce byte-identical worlds for
+//! the same (seed, tick) inputs (see the contract fixture tests).
+//!
+//! Scope: the sim core only. The server-side World (tick loop, treasury,
+//! disasters, persistence), the snapshot/briefing builders, and the agent
+//! pipeline (LLM/MockAgent, runner, prompt) have no Rust counterpart yet.
 //!
 //! The crate itself is dependency-free; serde/serde_json appear only as
 //! dev-dependencies for the parity fixture tests.

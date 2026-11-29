@@ -95,11 +95,15 @@ export default function App() {
 
   const newSeed = (): void => {
     setSelection(null);
+    // Pick the seed here and send it along, so the engine reseeds to the
+    // exact world the viewport shows — a bare reset used to let the server
+    // roll its own seed, and the two never agreed.
+    const next = Math.floor(Math.random() * 1_000_000_000);
+    setSeed(next);
     if (status === 'connected') {
-      send({ type: 'reset' }); // engine regenerates + broadcasts the new world
+      send({ type: 'reset', seed: next }); // engine regenerates + broadcasts the new world
     } else {
       setServerWorld(null);
-      setSeed(Math.floor(Math.random() * 1_000_000_000));
     }
   };
 

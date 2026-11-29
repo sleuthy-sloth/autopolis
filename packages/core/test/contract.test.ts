@@ -17,10 +17,13 @@
  *                   forced) — so the biome roll is part of the contract
  *   development     prose: CityDevelopment(seed).step(grid, tick) for
  *                   tick ∈ 1..=T on the terrain world
- *   cases[]         { seed, ticks, biome, hash, counts } — the core parity
- *                   matrix. `hash` is the fnv1a32 hash over the FULL grid
+ *   cases[]         { seed, ticks, biome, hash, counts, stats } — the core
+ *                   parity matrix. `hash` is the fnv1a32 hash over the FULL grid
  *                   (types + elevations); `counts` maps tile code "0".."12"
  *                   → tile count (zero entries included for a stable shape).
+ *                   `stats` is the CityStats for the world (zones, infra,
+ *                   population, coverage fractions, road components) — the
+ *                   cross-language pin for compute_city_stats.
  *   snapshots[]     { width, height, seed, ticks, biome, types, elevations }
  *                   — full 16×16 worlds at selected ticks. `types` is the
  *                   row-major (y * width + x) tile-code array; it is exactly
@@ -39,12 +42,29 @@
  *
  * REGENERATION: `GEN_CONTRACT=1 vitest run test/contract.test.ts` rewrites
  * both fixture copies. Commit the updated files together.
+ *
+ * TRANSCENDENTAL PARITY NOTE: the terrain falloff uses Math.pow / Math.hypot
+ * (TS) against powf / hypot (Rust). Those libm implementations can differ by
+ * 1 ULP across platforms, and the hash covers f32 elevation bits exactly —
+ * so a 1-ULP divergence would flip the hash and fail this test. The fixture
+ * hash is the tripwire: it only passes while both sides agree bit-for-bit
+ * on every pinned seed. If a new seed ever diverges, the fix is a shared
+ * deterministic falloff (not a looser hash).
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CityDevelopment, SpatialGrid, generateTerrain, gridToSnapshot } from '../src';
+import {
+  CityDevelopment,
+  SpatialGrid,
+  generateTerrain,
+  gridToSnapshot,
+  ResourceGrids,
+  RoadGraph,
+  computeCityStats,
+  type CityStats,
+} from '../src';
 import contractFixtureJson from './contract.fixture.json';
 
 export interface ContractCase {
@@ -53,6 +73,8 @@ export interface ContractCase {
   biome: string;
   hash: string;
   counts: Record<string, number>;
+  /** CityStats for this world — the cross-language pin for compute_city_stats. */
+  stats: CityStats;
 }
 
 export interface ContractSnapshot {
@@ -110,6 +132,18 @@ export function runContractWorld(seed: number, ticks: number, width: number, hei
   return g;
 }
 
+/**
+ * CityStats for a contract world, built the same way World does: resource
+ * ranges at RESOURCE_MAX_RANGE (14) and a road graph from the grid. This is
+ * the value pinned in each fixture case's `stats` field.
+ */
+export function computeStats(g: SpatialGrid): CityStats {
+  const resources = new ResourceGrids(g, { powerRange: 14, waterRange: 14 });
+  resources.recompute(g); // flood power/water from plants/towers — without this the grids are all zeros
+  const roadGraph = RoadGraph.fromGrid(g);
+  return computeCityStats(g, resources, roadGraph);
+}
+
 function fixtureDir(): string {
   return path.dirname(new URL(import.meta.url).pathname);
 }
@@ -127,7 +161,7 @@ const rustFixturePath = path.join(
 );
 
 describe('contract fixture — the pinned cross-language reference', () => {
-  it('every grid case reproduces its pinned hash, biome, and tile counts', () => {
+  it('every grid case reproduces its pinned hash, biome, tile counts, and city stats', () => {
     expect(contractFixture.format).toBe('autopolis-contract/v1');
     expect(contractFixture.cases.length).toBeGreaterThanOrEqual(9);
     for (const c of contractFixture.cases) {
@@ -138,6 +172,19 @@ describe('contract fixture — the pinned cross-language reference', () => {
       const got: Record<string, number> = {};
       for (let code = 0; code <= 12; code++) got[String(code)] = g.countTypes()[code] ?? 0;
       expect(got, `counts for seed ${c.seed} tick ${c.ticks}`).toEqual(c.counts);
+      // CityStats pin — the cross-language check for compute_city_stats.
+      // Coverage fractions are f64 on both sides; compare with a tight epsilon.
+      const stats = computeStats(g);
+      expect(stats.zones, `stats.zones seed ${c.seed} tick ${c.ticks}`).toEqual(c.stats.zones);
+      expect(stats.infrastructure, `stats.infrastructure seed ${c.seed} tick ${c.ticks}`).toEqual(
+        c.stats.infrastructure,
+      );
+      expect(stats.population, `stats.population seed ${c.seed} tick ${c.ticks}`).toBe(c.stats.population);
+      expect(Math.abs(stats.powerCoverage - c.stats.powerCoverage)).toBeLessThan(1e-12);
+      expect(Math.abs(stats.waterCoverage - c.stats.waterCoverage)).toBeLessThan(1e-12);
+      expect(stats.roadComponents, `stats.roadComponents seed ${c.seed} tick ${c.ticks}`).toBe(
+        c.stats.roadComponents,
+      );
     }
   });
 
@@ -196,16 +243,16 @@ describe('contract fixture maintenance', () => {
  */
 function makeFixture(): ContractFixture {
   const cases: ContractCase[] = [];
-  for (const seed of [1, 1337, 4242]) {
-    for (const ticks of [1, 60, 300]) {
+  for (const seed of [1, 7, 1337, 4242, 99999]) {
+    for (const ticks of [1, 30, 60, 120, 300]) {
       const g = runContractWorld(seed, ticks, 64, 64);
       const counts: Record<string, number> = {};
       for (let code = 0; code <= 12; code++) counts[String(code)] = g.countTypes()[code] ?? 0;
-      cases.push({ seed, ticks, biome: g.biome, hash: fnv1a32(g.types, g.elevations), counts });
+      cases.push({ seed, ticks, biome: g.biome, hash: fnv1a32(g.types, g.elevations), counts, stats: computeStats(g) });
     }
   }
   const snapshots: ContractSnapshot[] = [];
-  for (const seed of [7, 1337]) {
+  for (const seed of [7, 1337, 99999]) {
     for (const ticks of [1, 120]) {
       const g = runContractWorld(seed, ticks, 16, 16);
       snapshots.push({

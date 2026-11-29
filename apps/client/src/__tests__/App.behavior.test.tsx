@@ -35,7 +35,14 @@ describe('real App city lifecycle', () => {
     if (!Array.from(h.container.querySelectorAll('button')).some(b => b.textContent === 'New city')) act(() => button(h.container, 'City').click());
     act(() => button(h.container, 'New city').click());
     act(() => button(h.container.querySelector('dialog')!, 'New city').click());
-    expect(ws.sent.map(s => JSON.parse(s))).toEqual([{ type: 'reset' }]);
+    // The reset carries the seed the viewport picked, so the engine reseeds
+    // to the exact world shown — the seed value itself is random.
+    expect(ws.sent).toHaveLength(1);
+    const reset = JSON.parse(ws.sent[0]) as { type: string; seed?: unknown };
+    expect(reset.type).toBe('reset');
+    expect(Number.isInteger(reset.seed)).toBe(true);
+    expect(reset.seed as number).toBeGreaterThanOrEqual(0);
+    expect(reset.seed as number).toBeLessThan(1_000_000_000);
     h.unmount();
   });
   it('does not load when the connection drops during confirmation', () => {

@@ -19,6 +19,8 @@
 
 use autopolis_core::development::CityDevelopment;
 use autopolis_core::grid::SpatialGrid;
+use autopolis_core::resources::{compute_city_stats, ResourceGrids, ResourceRangeOptions};
+use autopolis_core::roadgraph::RoadGraph;
 use autopolis_core::terrain::{generate_terrain, TerrainOptions};
 use serde_json::Value;
 use std::fs;
@@ -168,6 +170,92 @@ fn snapshots_match_the_ts_contract() {
                 "snapshot[{i}] seed={seed} ticks={ticks}: elevation[{j}] rust {e} vs fixture {exp}"
             );
         }
+    }
+}
+
+#[test]
+fn city_stats_match_the_ts_contract() {
+    // Cross-language pin for compute_city_stats: same world, same resource
+    // flood (range 14, as in the TS fixture pipeline), same stats.
+    let fx = fixture();
+    let world = &fx["world"];
+    let width = world["width"].as_u64().unwrap() as usize;
+    let height = world["height"].as_u64().unwrap() as usize;
+
+    let cases = fx["cases"].as_array().unwrap();
+    assert!(cases.len() >= 9, "contract should pin at least 9 cases");
+    for (i, c) in cases.iter().enumerate() {
+        let seed = c["seed"].as_u64().unwrap() as u32;
+        let ticks = c["ticks"].as_i64().unwrap();
+
+        let grid = run_world(seed, ticks, width, height);
+        let mut resources = ResourceGrids::new(
+            &grid,
+            &ResourceRangeOptions { power_range: Some(14), water_range: Some(14) },
+        );
+        resources.recompute(&grid);
+        let road_graph = RoadGraph::from_grid(&grid);
+        let stats = compute_city_stats(&grid, &resources, &road_graph);
+
+        let s = &c["stats"];
+        assert_eq!(
+            stats.zones.residential as u64,
+            s["zones"]["residential"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: residential mismatch"
+        );
+        assert_eq!(
+            stats.zones.commercial as u64,
+            s["zones"]["commercial"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: commercial mismatch"
+        );
+        assert_eq!(
+            stats.zones.industrial as u64,
+            s["zones"]["industrial"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: industrial mismatch"
+        );
+        assert_eq!(
+            stats.infrastructure.road_tiles as u64,
+            s["infrastructure"]["roadTiles"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: roadTiles mismatch"
+        );
+        assert_eq!(
+            stats.infrastructure.rail_tiles as u64,
+            s["infrastructure"]["railTiles"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: railTiles mismatch"
+        );
+        assert_eq!(
+            stats.infrastructure.power_plants as u64,
+            s["infrastructure"]["powerPlants"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: powerPlants mismatch"
+        );
+        assert_eq!(
+            stats.infrastructure.water_towers as u64,
+            s["infrastructure"]["waterTowers"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: waterTowers mismatch"
+        );
+        assert_eq!(
+            stats.population as u64,
+            s["population"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: population mismatch"
+        );
+        // Coverage fractions are f64 on both sides; same division, tight epsilon.
+        assert!(
+            (stats.power_coverage - f(&s["powerCoverage"])).abs() < 1e-12,
+            "case[{i}] seed={seed} ticks={ticks}: powerCoverage rust {} vs fixture {}",
+            stats.power_coverage,
+            f(&s["powerCoverage"])
+        );
+        assert!(
+            (stats.water_coverage - f(&s["waterCoverage"])).abs() < 1e-12,
+            "case[{i}] seed={seed} ticks={ticks}: waterCoverage rust {} vs fixture {}",
+            stats.water_coverage,
+            f(&s["waterCoverage"])
+        );
+        assert_eq!(
+            stats.road_components as u64,
+            s["roadComponents"].as_u64().unwrap(),
+            "case[{i}] seed={seed} ticks={ticks}: roadComponents mismatch"
+        );
     }
 }
 

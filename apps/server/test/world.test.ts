@@ -230,6 +230,61 @@ describe('World agent integration', () => {
   });
 });
 
+describe('deterministic reset and disasters', () => {
+  it('reset(seed) uses the supplied seed', () => {
+    const w = new World(1337);
+    w.reset(4242);
+    expect(w.seed).toBe(4242);
+    expect(w.tick).toBe(0);
+    expect(w.grid.seed).toBe(4242);
+  });
+
+  it('a bare reset advances to the next seed in sequence, never at random', () => {
+    const w = new World(1337);
+    w.reset();
+    expect(w.seed).toBe(1338);
+    w.reset();
+    expect(w.seed).toBe(1339);
+  });
+
+  it('reset with an invalid seed falls back to the deterministic next seed', () => {
+    const w = new World(1337);
+    w.reset(NaN);
+    expect(w.seed).toBe(1338);
+    w.reset(-5);
+    expect(w.seed).toBe(1339);
+    w.reset(1_000_000_000);
+    expect(w.seed).toBe(1340);
+  });
+
+  it('reset is replayable: same seed in, identical world out', () => {
+    const a = new World(1337);
+    const b = new World(1337);
+    a.reset(4242);
+    b.reset(4242);
+    expect(a.grid.equals(b.grid)).toBe(true);
+    expect(a.seed).toBe(b.seed);
+  });
+
+  it('the same disaster on identical worlds destroys the same tiles', () => {
+    const a = worldAt(200);
+    const b = worldAt(200);
+    expect(a.disaster('fire')).toBe(true);
+    expect(b.disaster('fire')).toBe(true);
+    expect(a.grid.equals(b.grid)).toBe(true);
+  });
+
+  it('different disasters on the same tick do not share one damage pattern', () => {
+    const a = worldAt(200);
+    const b = worldAt(200);
+    expect(a.disaster('fire')).toBe(true);
+    expect(b.disaster('earthquake')).toBe(true);
+    // Same (seed, tick) used to re-seed both from one stream, so fire and
+    // earthquake destroyed the identical tiles. The kind salt breaks that.
+    expect(a.grid.equals(b.grid)).toBe(false);
+  });
+});
+
 describe('city events', () => {
   const base: EventState = {
     population: 90,
