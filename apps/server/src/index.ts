@@ -16,7 +16,12 @@
  *
  * Env (loaded from apps/server/.env when present): PORT (8788), SEED (1337),
  *      AUTOPOLIS_SAVE_DIR (snapshot dir, default <cwd>/data),
- *      AUTOPOLIS_LLM_BASE_URL, AUTOPOLIS_LLM_API_KEY, AUTOPOLIS_LLM_MODEL.
+ *      AUTOPOLIS_LLM_BASE_URL, AUTOPOLIS_LLM_API_KEY, AUTOPOLIS_LLM_MODEL,
+ *      AUTOPOLIS_LLM_TEMPERATURE (default 0 — deterministic decisions),
+ *      AUTOPOLIS_LLM_TIMEOUT_MS (default 10000, under the 15 s agent interval),
+ *      AUTOPOLIS_LLM_MAX_ATTEMPTS (default 3, transient failures only),
+ *      AUTOPOLIS_LLM_MAX_TOKENS (default 500000, 0 = unlimited — past the cap
+ *      the mock agent takes over).
  */
 import 'dotenv/config';
 import http from 'node:http';
@@ -44,12 +49,36 @@ if (loadedFromFile) {
   console.log(`[autopolis] no snapshot at ${SAVE_PATH} — starting fresh with seed ${world.seed}`);
 }
 
-/** Real-LLM decide: chat → Zod-validate (one retry on garbage). */
-function makeLlmDecide(cfg: LlmConfig, agentId: string): DecideFn {
+/** Token budget for the LLM pipeline (0 = unlimited). Past the cap the
+ *  decide function falls back to the deterministic mock so the city keeps
+ *  growing instead of stalling on a runaway bill. */
+const LLM_MAX_TOKENS = Number(process.env.AUTOPOLIS_LLM_MAX_TOKENS ?? 500_000);
+
+/**
+ * Real-LLM decide: chat → Zod-validate (one retry on garbage).
+ * Token usage is tracked across calls; once the budget is spent the mock
+ * agent takes over for the rest of the process (logged once).
+ */
+function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): DecideFn {
+  let tokensUsed = 0;
+  let budgetLogged = false;
   return async (briefing: CityBriefing): Promise<AgentAction> => {
+    if (LLM_MAX_TOKENS > 0 && tokensUsed >= LLM_MAX_TOKENS) {
+      if (!budgetLogged) {
+        budgetLogged = true;
+        console.log(
+          `[autopolis] LLM token budget spent (${tokensUsed} tokens) — falling back to the mock agent`,
+        );
+      }
+      return fallback(briefing);
+    }
     let lastErrors = '';
     for (let attempt = 0; attempt < 2; attempt++) {
-      const raw = await completeJson(cfg, systemPrompt(agentId), userPrompt(briefing));
+      const raw = await completeJson(cfg, systemPrompt(agentId), userPrompt(briefing), {
+        onUsage: (usage) => {
+          tokensUsed += usage.totalTokens;
+        },
+      });
       const parsed = parseAgentAction(raw);
       if (parsed.ok) return parsed.action;
       lastErrors = parsed.errors.join('; ');
@@ -65,7 +94,9 @@ const runner = new AgentRunner([
     agentId: 'city_planner_01',
     intervalTicks: 15,
     minTick: 120,
-    decide: llm.apiKey ? makeLlmDecide(llm, 'city_planner_01') : (b) => mock.decide(b),
+    decide: llm.apiKey
+      ? makeLlmDecide(llm, 'city_planner_01', (b) => mock.decide(b))
+      : (b) => mock.decide(b),
   },
 ]);
 console.log(

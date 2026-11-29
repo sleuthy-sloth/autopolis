@@ -50,7 +50,9 @@ export function userPrompt(b: CityBriefing): string {
     `Grid is ${b.width}x${b.height}; coordinates are FULL-GRID integers 0-${b.width - 1}, 0-${b.height - 1}.`,
     `The city center is approximately (${Math.floor(b.width / 2)}, ${Math.floor(b.height / 2)}).`,
     `8x8 dominance map (legend ${briefingLegend()}) — block (bx,by) covers grid x=bx*${block}..bx*${block}+${block - 1}:`,
-    b.map.map((row) => row.join('')).join('\n'),
+    // Space-separated codes: tile codes run to 12, so joining without a
+    // separator makes rows unparseable (is "1011" 10+11 or 1+0+1+1?).
+    b.map.map((row) => row.join(' ')).join('\n'),
     '',
     'Choose ONE action. Consider coverage gaps, disconnected roads, and treasury.',
   ].join('\n');

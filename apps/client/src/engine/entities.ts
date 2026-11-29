@@ -326,12 +326,18 @@ export class CityLife {
   private pathFor(role: Role | 'train', from: GridPoint, to: GridPoint): GridPoint[] | null | undefined {
     const key = `${role}|${from.x},${from.y}>${to.x},${to.y}`;
     const entry = this.pathCache.get(key);
-    if (entry && this.frame - entry.frame <= PERF_CONFIG.pathCacheFrames) return entry.path;
+    if (entry && this.frame - entry.frame <= PERF_CONFIG.pathCacheFrames) {
+      // Copy: callers own their path (trains reverse theirs in place), so a
+      // handed-out array must never be the cached one — reversing it would
+      // corrupt the cache for every later lookup of this route.
+      return entry.path ? [...entry.path] : null;
+    }
     if (this.budgetUsed >= PERF_CONFIG.pathsPerFrame) return undefined;
     this.budgetUsed++;
     const path = this.computePath(role, from, to);
     this.cachePath(key, path);
-    return path;
+    // Same copy: the cache now owns `path`, the caller owns the copy.
+    return path ? [...path] : null;
   }
 
   private computePath(role: Role | 'train', from: GridPoint, to: GridPoint): GridPoint[] | null {

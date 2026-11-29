@@ -57,6 +57,68 @@ describe('AgentRunner', () => {
     expect(outcome.applied).toBe(true);
     expect(w.events[0]).toContain('city_planner_01');
   });
+
+  it('does not overlap runs for the same agent (concurrency guard)', async () => {
+    // A decide that takes a while: the next due check must not start a
+    // second run while the first is still in flight.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const mock = new MockAgent();
+    const runner = new AgentRunner([
+      {
+        agentId: 'city_planner_01',
+        intervalTicks: 15,
+        minTick: 120,
+        decide: async (b) => {
+          await gate;
+          return mock.decide(b);
+        },
+      },
+    ]);
+    const w = new World(1337);
+    for (let i = 0; i < 135; i++) w.step();
+    const spec = runner.due(w)!;
+    const running = runner.run(w, spec);
+    // Still in flight: due() must not offer the agent again, even after the
+    // interval elapses.
+    for (let i = 0; i < 20; i++) w.step();
+    expect(runner.due(w)).toBeNull();
+    release();
+    const outcome = await running;
+    expect(outcome.applied).toBe(true);
+    // Now that the run finished, the agent is due again after the interval.
+    for (let i = 0; i < 15; i++) w.step();
+    expect(runner.due(w)).not.toBeNull();
+  });
+
+  it('rejects a schema-invalid action instead of applying it', async () => {
+    const runner = new AgentRunner([
+      {
+        agentId: 'city_planner_01',
+        intervalTicks: 15,
+        minTick: 120,
+        // A decide function that returns garbage the Zod schema rejects.
+        decide: () =>
+          ({
+            agent_id: 'city_planner_01',
+            action: 'FLY_TO_MOON',
+            coordinates: { from: [0, 0], to: [0, 0] },
+            metadata: {},
+            reasoning: '',
+          }) as unknown as ReturnType<MockAgent['decide']>,
+      },
+    ]);
+    const w = new World(1337);
+    for (let i = 0; i < 135; i++) w.step();
+    const before = w.events.length;
+    const spec = runner.due(w)!;
+    const outcome = await runner.run(w, spec);
+    expect(outcome.applied).toBe(false);
+    expect(outcome.message).toContain('invalid action');
+    expect(w.events.length).toBe(before); // nothing applied, nothing logged
+  });
 });
 
 describe('parseAgentAction', () => {
