@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import type { CityStats } from '@autopolis/core';
 import type { OverlayMode, TileSelection, Weather } from '../engine/CityScene';
 import type { ServerStatus } from '../useEngine';
+import { SIM_SPEEDS, SPEED_LABELS, type SimSpeed } from '@autopolis/core';
 export type PanelName = 'stories' | 'trends' | 'intervene' | 'city' | 'help';
 const PANELS: Array<{ id: PanelName; label: string }> = [
   { id: 'stories', label: 'Stories' }, { id: 'trends', label: 'Trends' },
@@ -19,11 +20,14 @@ interface HUDProps {
   onPanelChange: (panel: PanelName | null) => void;
   onOverlayChange: (mode: OverlayMode) => void;
   panelContent: ReactNode;
+  /** Engine-owned simulation speed; 0 is paused. */
+  speed: SimSpeed;
+  onSpeedChange: (speed: SimSpeed) => void;
 }
 function Metric({ name, value, tone }: { name: string; value: string; tone?: string }) {
   return <div className={`metric ${tone ?? ''}`}><span className="metric-label">{name}</span><strong className="metric-value">{value}</strong></div>;
 }
-export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overlay, hasResources, activePanel, onPanelChange, onOverlayChange, panelContent }: HUDProps) {
+export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overlay, hasResources, activePanel, onPanelChange, onOverlayChange, panelContent, speed, onSpeedChange }: HUDProps) {
   const navRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(activePanel);
@@ -65,6 +69,10 @@ export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overla
     </div>
     <div className="observatory-stage">
       <div className="world-tools">
+        <div className="overlay-tools speed-tools" role="group" aria-label="Simulation speed">
+          {SIM_SPEEDS.map(s => <button key={s} aria-pressed={speed === s} aria-label={s === 0 ? 'Pause the city' : `Run at ${s} times speed`}
+            title={s === 0 ? 'Pause' : `${s}x speed`} disabled={!connected} onClick={() => onSpeedChange(s)}>{SPEED_LABELS[s]}</button>)}
+        </div>
         <div className="overlay-tools" role="group" aria-label="Coverage view">
           {(['none', 'power', 'water'] as const).map(mode => <button key={mode} aria-pressed={overlay === mode}
             disabled={mode !== 'none' && !hasResources} onClick={() => onOverlayChange(mode)}>{mode === 'none' ? 'Natural' : mode === 'power' ? 'Power' : 'Water'}</button>)}

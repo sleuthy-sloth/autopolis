@@ -80,6 +80,20 @@ describe('useEngine — WebSocket status transitions', () => {
     document.body.innerHTML = '';
   });
 
+  it('mirrors the engine-owned speed and normalises junk to the default', () => {
+    const h = mountHarness('ws://localhost:8788');
+    act(() => h.ws().open());
+    expect(h.bridge.speed).toBe(1);
+    act(() => h.ws().message({ type: 'world:state', tick: 0, speed: 5, grid: {} }));
+    expect(h.bridge.speed).toBe(5);
+    act(() => h.ws().message({ type: 'speed', speed: 0 }));
+    expect(h.bridge.speed).toBe(0);
+    // The engine owns speed: an unknown value never becomes a local guess.
+    act(() => h.ws().message({ type: 'speed', speed: 99 }));
+    expect(h.bridge.speed).toBe(1);
+    act(() => h.root.unmount());
+  });
+
   it('accepts snapshot tick zero after a reset', () => {
     const h = mountHarness('ws://localhost:8788');
     act(() => h.ws().message({ type: 'tick', tick: 150 }));

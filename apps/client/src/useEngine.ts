@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DEFAULT_SIM_SPEED, normalizeSpeed, type SimSpeed } from '@autopolis/core';
 
 export type ServerStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
@@ -15,6 +16,8 @@ export interface EngineMessage {
   city?: unknown;
   events?: unknown;
   history?: unknown;
+  /** Engine-reported simulation speed (0 = paused). */
+  speed?: number;
 }
 
 /** Max delay between reconnect attempts (exponential backoff ceiling). */
@@ -46,6 +49,8 @@ export function useEngine(
   status: ServerStatus;
   tick: number | null;
   send: (msg: unknown) => void;
+  /** Current engine speed; the engine owns it, we only mirror it. */
+  speed: SimSpeed;
   godAction: (action: {
     action: string;
     coordinates: { from: [number, number]; to: [number, number] };
@@ -56,6 +61,7 @@ export function useEngine(
 } {
   const [status, setStatus] = useState<ServerStatus>('connecting');
   const [tick, setTick] = useState<number | null>(null);
+  const [speed, setSpeed] = useState<SimSpeed>(DEFAULT_SIM_SPEED);
   const wsRef = useRef<WebSocket | null>(null);
   const malformedRef = useRef(0);
   const onStateRef = useRef(onState);
@@ -100,6 +106,7 @@ export function useEngine(
           if ((msg.type === 'tick' || msg.type === 'world:state' || msg.type === 'world:delta') &&
               typeof msg.tick === 'number' && Number.isFinite(msg.tick)) setTick(msg.tick);
           if (msg.type === 'world:state' || msg.type === 'world:delta') onStateRef.current(msg);
+          if (msg.type === 'speed' || msg.type === 'world:state') setSpeed(normalizeSpeed(msg.speed));
         } catch {
           malformedRef.current += 1;
           const preview = String(ev.data).slice(0, 80).replace(/\s+/g, ' ');
@@ -152,5 +159,5 @@ export function useEngine(
     [send],
   );
 
-  return { status, tick, send, godAction, command };
+  return { status, tick, speed, send, godAction, command };
 }

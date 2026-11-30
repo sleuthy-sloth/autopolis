@@ -26,12 +26,14 @@
 import 'dotenv/config';
 import http from 'node:http';
 import { parseAgentAction, type AgentAction, type CityBriefing } from '@autopolis/core';
+import { DEFAULT_SIM_SPEED, type SimSpeed } from '@autopolis/core';
 import { World, savePathFor } from './world';
 import { attachWs } from './ws';
 import { AgentRunner, type DecideFn } from './agents/runner';
 import { MockAgent } from './agents/mock';
 import { completeJson, llmConfigFromEnv, type LlmConfig } from './agents/llm';
 import { systemPrompt, userPrompt } from './agents/prompt';
+import { createTickLoop } from './tickLoop';
 
 const PORT = Number(process.env.PORT ?? 8788);
 const SEED = Number(process.env.SEED ?? 1337);
@@ -55,6 +57,14 @@ if (loadedFromFile) {
 const LLM_MAX_TOKENS = Number(process.env.AUTOPOLIS_LLM_MAX_TOKENS ?? 500_000);
 
 /**
+ * Minimum wall-clock gap between live LLM calls. Speed multiplies *ticks*, not
+ * the token budget: at 5x an agent is due every 3 s instead of 15, so without
+ * this cap a city left on fast-forward bills (and rate-limits) five times
+ * faster. Mock mode ignores it — it costs nothing and keeps the city moving.
+ */
+const LLM_MIN_INTERVAL_MS = Number(process.env.AUTOPOLIS_LLM_MIN_INTERVAL_MS ?? 5_000);
+
+/**
  * Real-LLM decide: chat → Zod-validate (one retry on garbage).
  * Token usage is tracked across calls; once the budget is spent the mock
  * agent takes over for the rest of the process (logged once).
@@ -62,6 +72,7 @@ const LLM_MAX_TOKENS = Number(process.env.AUTOPOLIS_LLM_MAX_TOKENS ?? 500_000);
 function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): DecideFn {
   let tokensUsed = 0;
   let budgetLogged = false;
+  let lastCallAt = 0;
   return async (briefing: CityBriefing): Promise<AgentAction> => {
     if (LLM_MAX_TOKENS > 0 && tokensUsed >= LLM_MAX_TOKENS) {
       if (!budgetLogged) {
@@ -72,6 +83,12 @@ function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): Dec
       }
       return fallback(briefing);
     }
+    // Too soon for another live call? Decide locally instead of queueing up
+    // requests behind a fast-forward city — the mock keeps the turn going.
+    if (LLM_MIN_INTERVAL_MS > 0 && Date.now() - lastCallAt < LLM_MIN_INTERVAL_MS) {
+      return fallback(briefing);
+    }
+    lastCallAt = Date.now();
     let lastErrors = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       const raw = await completeJson(cfg, systemPrompt(agentId), userPrompt(briefing), {
@@ -103,10 +120,43 @@ console.log(
   `[autopolis] agent pipeline: ${llm.apiKey ? `LLM (${llm.model}) via ${llm.baseUrl}` : 'MOCK (set AUTOPOLIS_LLM_API_KEY for a real model — OpenRouter free works)'}`,
 );
 
+/**
+ * One authoritative tick: advance the world, tell the clients what moved, and
+ * hand the agents their turn. Never awaits — anything slow runs async inside.
+ */
+function tickOnce(): void {
+  const changed = world.step();
+  if (changed) broadcast(world.deltaMessage());
+  else broadcast({ type: 'tick', tick: world.tick, speed: loop.speed() });
+
+  // Async agent turn — never blocks the 1 Hz loop.
+  const due = runner.due(world);
+  if (due) {
+    runner
+      .run(world, due)
+      .then(() => {
+        // Broadcast after every decision so the newsfeed stays fresh — even
+        // failures are news (the event log changed even if the grid didn't).
+        broadcast(world.deltaMessage());
+      })
+      .catch((err) => {
+        // Fallible decide() paths (bad LLM output, upstream timeouts) must
+        // never take down the process — log and keep the loop alive.
+        console.error('[autopolis] agent run failed:', err);
+      });
+  }
+}
+
+/**
+ * The engine clock. Speed changes re-time it instead of rebuilding it, and
+ * pause simply stops scheduling (see tickLoop.ts).
+ */
+const loop = createTickLoop({ speed: DEFAULT_SIM_SPEED, onTick: tickOnce });
+
 const server = http.createServer((req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(world.health()));
+    res.end(JSON.stringify({ ...world.health(), speed: loop.speed() }));
     return;
   }
   res.writeHead(404, { 'content-type': 'application/json' });
@@ -114,8 +164,10 @@ const server = http.createServer((req, res) => {
 });
 
 const broadcast = attachWs(server, {
-  onConnect: () => world.stateMessage(),
-  onResync: () => world.stateMessage(),
+  // A joining client learns the current speed with its first full state, so
+  // the HUD never shows 1x while the city is actually paused or at 5x.
+  onConnect: () => ({ ...world.stateMessage(), speed: loop.speed() }),
+  onResync: () => ({ ...world.stateMessage(), speed: loop.speed() }),
   onReset: (seed) => {
     world.reset(seed);
     broadcast(world.stateMessage());
@@ -148,33 +200,18 @@ const broadcast = attachWs(server, {
       broadcast(world.stateMessage());
     }
   },
+  onSetSpeed: (speed: SimSpeed) => {
+    const applied = loop.setSpeed(speed);
+    console.log(`[autopolis] simulation speed → ${applied === 0 ? 'paused' : `${applied}x`}`);
+    // Everyone sees the change, not just the client that asked for it.
+    broadcast({ type: 'speed', speed: applied, tick: world.tick });
+  },
 });
 
-setInterval(() => {
-  const changed = world.step();
-  if (changed) broadcast(world.deltaMessage());
-  else broadcast({ type: 'tick', tick: world.tick });
-
-  // Async agent turn — never blocks the 1 Hz loop.
-  const due = runner.due(world);
-  if (due) {
-    runner
-      .run(world, due)
-      .then(() => {
-        // Broadcast after every decision so the newsfeed stays fresh — even
-        // failures are news (the event log changed even if the grid didn't).
-        broadcast(world.deltaMessage());
-      })
-      .catch((err) => {
-        // Fallible decide() paths (bad LLM output, upstream timeouts) must
-        // never take down the process — log and keep the loop alive.
-        console.error('[autopolis] agent run failed:', err);
-      });
-  }
-}, 1000);
+loop.start();
 
 server.listen(PORT, () => {
   console.log(
-    `[autopolis] core engine on :${PORT} — tick 1 Hz, seed ${world.seed}, grid ${world.grid.width}x${world.grid.height}`,
+    `[autopolis] core engine on :${PORT} — tick 1 Hz (speed 1x, pause/1x/2x/5x over WS), seed ${world.seed}, grid ${world.grid.width}x${world.grid.height}`,
   );
 });
