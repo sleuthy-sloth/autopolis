@@ -1,0 +1,23 @@
+# Viewport — static Vite bundle served by nginx.
+#
+# The WS endpoint is baked in at build time (VITE_*), which is why it is a
+# build ARG rather than a runtime env var: see VITE_AUTOPOLIS_WS_URL in
+# docker-compose.yml.
+FROM node:24-alpine AS build
+
+ARG VITE_AUTOPOLIS_WS_URL=ws://localhost:8788
+ENV VITE_AUTOPOLIS_WS_URL=$VITE_AUTOPOLIS_WS_URL
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages ./packages
+COPY apps ./apps
+COPY tsconfig.base.json vitest.config.mts ./
+RUN npm ci --ignore-scripts
+RUN npm run build -w @autopolis/client
+
+FROM nginx:1.27-alpine
+COPY --from=build /app/apps/client/dist /usr/share/nginx/html
+# The bundle is a SPA; unknown paths still belong to index.html.
+RUN printf 'server {\n  listen 80;\n  root /usr/share/nginx/html;\n  index index.html;\n  location / { try_files $uri $uri/ /index.html; }\n}\n' > /etc/nginx/conf.d/default.conf
+EXPOSE 80

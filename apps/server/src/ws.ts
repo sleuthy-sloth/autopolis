@@ -22,6 +22,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
 import { AgentActionSchema, type AgentAction } from '@autopolis/core';
+import { checkSeed } from './saveSafety';
 
 export interface WsHandlers {
   onConnect: () => unknown;
@@ -62,10 +63,24 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
         socket.send(JSON.stringify({ type: 'world:state', ...(handlers.onResync() as object) }));
       } else if (msg.type === 'reset') {
         // The viewport sends the seed it generated, so client and server
-        // reseed to the same world. A bare reset (or a non-integer seed)
-        // falls through to the world's deterministic next-seed rule.
-        const seed = typeof msg.seed === 'number' ? msg.seed : undefined;
-        handlers.onReset(seed);
+        // reseed to the same world. Only integer seeds are honoured: anything
+        // else gets a structured error back instead of being coerced into a
+        // save path, and a bare reset falls through to the world's
+        // deterministic next-seed rule.
+        if (msg.seed === undefined) {
+          handlers.onReset(undefined);
+        } else {
+          const check = checkSeed(msg.seed);
+          if (!check.ok) {
+            malformed += 1;
+            console.warn(`[autopolis:ws] dropped reset with unusable seed #${malformed}: ${check.reason}`);
+            socket.send(
+              JSON.stringify({ type: 'error', error: 'invalid seed', details: check.reason }),
+            );
+            return;
+          }
+          handlers.onReset(check.seed);
+        }
       } else if (msg.type === 'god') {
         // Validate against the agent action contract before dispatch — the
         // god path must not bypass the Zod check the LLM path goes through.
