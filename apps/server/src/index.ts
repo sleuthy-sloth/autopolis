@@ -36,6 +36,9 @@ import { PERSONAS, type Persona } from './agents/personas';
 import { completeJson, llmConfigFromEnv, type LlmConfig } from './agents/llm';
 import { systemPrompt, userPrompt, retryPrompt } from './agents/prompt';
 import { createTickLoop } from './tickLoop';
+import { ActionLedger, readLedgerSync, type LedgerEntry } from './ledger';
+import { groupEntriesByTick } from './replay';
+import { InterruptController, type Interrupt } from './agents/interrupts';
 
 const PORT = Number(process.env.PORT ?? 8788);
 const SEED = Number(process.env.SEED ?? 1337);
@@ -139,6 +142,34 @@ const agents: AgentSpec[] = PERSONAS.map((persona, index) => {
   };
 });
 const runner = new AgentRunner(agents, council);
+
+/** Crisis detection — see agents/interrupts.ts for what counts as a crisis. */
+const interrupts = new InterruptController();
+
+/**
+ * Phase 4 — the deterministic record.
+ *
+ * Normal runs append every validated action to a sidecar ledger beside the
+ * snapshots. `AUTOPOLIS_REPLAY_LEDGER=<path>` flips the engine into replay:
+ * recorded actions re-fire at their exact ticks and no agent — LLM or mock —
+ * is ever asked for a decision, so any run can be reproduced for free.
+ */
+const REPLAY_LEDGER = process.env.AUTOPOLIS_REPLAY_LEDGER ?? '';
+const replayPlan: Map<number, LedgerEntry[]> = REPLAY_LEDGER
+  ? groupEntriesByTick(readLedgerSync(REPLAY_LEDGER))
+  : new Map();
+const ledger: ActionLedger | null = REPLAY_LEDGER ? null : ActionLedger.forSeed(world.seed);
+if (ledger) {
+  world.recorder = (entry: LedgerEntry) => {
+    void ledger.append(entry);
+  };
+}
+if (REPLAY_LEDGER) {
+  console.log(
+    `[autopolis] REPLAY from ${REPLAY_LEDGER}: ${replayPlan.size} recorded tick(s) — no agent decides`,
+  );
+}
+
 console.log(
   `[autopolis] council: ${PERSONAS.map((p) => p.title).join(' / ')} — ${llm.apiKey ? `LLM (${llm.model}) via ${llm.baseUrl}` : 'MOCK (set AUTOPOLIS_LLM_API_KEY for a real model — OpenRouter free works)'}`,
 );
@@ -149,6 +180,32 @@ console.log(
  */
 function tickOnce(): void {
   const changed = world.step();
+
+  // Replay mode: re-apply the recorded action(s) at exactly the tick they
+  // happened, then tell the clients. No agent is consulted, ever.
+  if (replayPlan.size > 0) {
+    for (const entry of replayPlan.get(world.tick) ?? []) {
+      if (entry.applied) world.applyAction({ ...entry.action, agent_id: entry.agentId });
+    }
+    broadcast(
+      changed ? world.deltaMessage() : { type: 'tick', tick: world.tick, speed: loop.speed(), replay: true },
+    );
+    return;
+  }
+
+  // Crisis check first: if something just went wrong, the council convenes now
+  // rather than waiting for whoever is next on the schedule.
+  const interrupt: Interrupt | null = interrupts.evaluate(world);
+  if (interrupt) {
+    world.logEvent(`⚡ ${interrupt.reason}: ${interrupt.detail} — the council convenes.`);
+    runner
+      .runInterrupt(world, interrupt.reason)
+      .then(() => broadcast(world.deltaMessage()))
+      .catch((err) => {
+        // Same rule as the scheduled path: a failed turn is news, not a crash.
+        console.error('[autopolis] interrupt run failed:', err);
+      });
+  }
   if (changed) broadcast(world.deltaMessage());
   else broadcast({ type: 'tick', tick: world.tick, speed: loop.speed() });
 
@@ -208,7 +265,11 @@ const broadcast = attachWs(server, {
     } else if (command === 'weather' && value) {
       if (world.setWeather(String(value))) broadcast(world.deltaMessage());
     } else if (command === 'disaster' && value) {
-      if (world.disaster(String(value))) broadcast(world.deltaMessage());
+      if (world.disaster(String(value))) {
+        // A human reaching in is itself a reason for the council to convene.
+        interrupts.noteIntervention(`a ${String(value)} struck the city`);
+        broadcast(world.deltaMessage());
+      }
     } else if (command === 'save') {
       // Manual snapshot — failures are still news so the client sees them.
       if (!world.save()) {

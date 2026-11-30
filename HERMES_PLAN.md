@@ -18,7 +18,7 @@ in the repo. Current reality:
 | **P2** dirty-tile deltas | Already shipped (`world:state` / `world:delta` + `resync`). |
 | **P2** Pause / 1x / 2x / 5x speed | Shipped on `feat/phase-2-speed-controls`. |
 | **P3** personas, council log, hotspots | Shipped on `feat/phase-3-multi-agent-council`. |
-| **P4** interrupts, action ledger, replay | **Missing.** |
+| **P4** interrupts, action ledger, replay | Shipped on `feat/phase-4-interrupts-ledger`. |
 | **P5** clickable Stories, HUD observability, A* worker | **Missing.** |
 | **P6** `napi-rs` bridge, `AUTOPOLIS_CORE`, benchmark, changelog | **Missing** (Rust core itself exists and is parity-tested). |
 
@@ -75,12 +75,19 @@ injected into prompts, `hotspots` with exact `(x, y)` on `CityBriefing`, a
 error-aware retries that feed the exact Zod issues back into the retry prompt.
 Mock mode rotates personas without an API key.
 
-## Phase 4 — Event-driven interrupts & deterministic action ledger
+## Phase 4 — Event-driven interrupts & deterministic action ledger — DONE
 
-Interrupts on treasury < 0, power deficit > 20%, or a user intervention (5-tick
-cooldown, no overlapping in-flight requests). Append-only ledger
-(`data/city-<seed>.actions.jsonl`, `version: 2`) plus
-`AUTOPOLIS_REPLAY_LEDGER=<path>` replay that reproduces a grid hash bit-exactly.
+`apps/server/src/agents/interrupts.ts` convenes the council on three triggers —
+insolvency, power more than 20% short (once there are districts to serve — an
+empty city reports 0% and that is not a crisis), and a human intervention such
+as a disaster — with a 5-tick cooldown and no overlapping in-flight requests.
+`ledger.ts` appends every validated action and its outcome to
+`city-<seed>.actions.jsonl` (sidecar, not embedded: saves are rewritten
+wholesale, so embedding would grow them without bound), and
+`AUTOPOLIS_REPLAY_LEDGER=<path>` replays those actions at their exact ticks with
+no agent in the loop. Determinism is now an assertion: `packages/core/src/hash.ts`
+folds the grid into one digest, and a 30-tick council run replays to an identical
+hash. Snapshot `version:` stayed at 1 — nothing about the save shape changed.
 
 ## Phase 5 — Viewport UX: clickable Stories, agent observability, off-thread A*
 

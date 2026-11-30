@@ -23,6 +23,7 @@ import {
 } from '@autopolis/core';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { ActionExecutor, type ExecutionResult } from './agents/executor';
+import { ledgerEntry, type LedgerEntry } from './ledger';
 import { generateCityEvents, stateOf, districtName, type EventState } from './events';
 import { mulberry32 } from '@autopolis/core';
 
@@ -278,6 +279,14 @@ export class World {
   }
 
   /**
+   * Optional sink for every validated action and its outcome — Phase 4's
+   * action ledger. Set by the engine; the World itself owns no I/O, so tests
+   * can drive a world with recording switched off or pointed at a recorder
+   * they inspect directly.
+   */
+  recorder?: (entry: LedgerEntry) => void;
+
+  /**
    * Validate + apply an agent action. Returns the execution result; on success
    * the treasury is debited, the event log updated, and derived state refreshed
    * if the grid changed. Failures are recorded too (agents should see them).
@@ -308,6 +317,10 @@ export class World {
       if (result.changed) this.refresh();
     }
     const where = this.districtFor(action);
+    // Recorded after the executor has had its say: the ledger stores what the
+    // city actually did, including the rejects — replay must not invent a
+    // success that never happened.
+    this.recorder?.(ledgerEntry({ tick: this.tick, agentId: action.agent_id, action, rationale: action.reasoning, applied: result.ok }));
     this.pushEvent(
       `${action.agent_id === 'god' ? '🏛 God' : action.agent_id}: ${result.message}${where}${result.ok && result.cost > 0 ? ` (−${result.cost}¤)` : ''}`,
     );

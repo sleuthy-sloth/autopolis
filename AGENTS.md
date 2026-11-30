@@ -20,6 +20,8 @@ Autopolis is a decoupled 3-tier emergent AI city simulation.
     `src/events.ts` (newsfeed), `src/agents/` (`runner.ts`, `executor.ts`, `llm.ts`,
     `prompt.ts`, `mock.ts`, `personas.ts` (Mayor/Planner/Developer mandates),
     `councilLog.ts` (5-entry rolling memory injected into prompts)).
+- `src/ledger.ts` (append-only action history), `src/replay.ts` (re-apply it),
+  `src/agents/interrupts.ts` (crisis triggers + cooldown).
 - `apps/client/` — Vite + React + Three.js viewport (port 5173).
   - `src/engine/` (`CityScene`, `TileRenderer`, `WeatherSystem`, `InputHandler`, `DisasterFX`),
     `src/useEngine.ts` (WS client + delta applier), `src/ui/` (HUD, Stories, Charts, GodPanel, CityControls).
@@ -43,6 +45,8 @@ Autopolis is a decoupled 3-tier emergent AI city simulation.
    filesystem path from unvalidated input; use the helpers in `apps/server/src/saveSafety.ts`.
 7. **Snapshot compatibility** — `WorldSaveData.version` is `SAVE_FILE_VERSION`. Legacy unversioned
    saves migrate through `migrateSnapshot()`; unknown future versions are rejected with a clear error.
+8. **Determinism has an oracle** — replay is not a feeling. Anything that claims to be reproducible
+   is checked with `gridHash(grid)` against a recorded ledger, never by eyeballing the city.
 
 ## 3. Conventions
 

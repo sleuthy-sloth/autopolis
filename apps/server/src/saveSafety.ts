@@ -73,6 +73,19 @@ export function savePathFor(seed: number, dir: string = SAVE_DIR): string {
   return resolveInside(dir, snapshotFileName(seed));
 }
 
+/** Filename for a seed's append-only action ledger (Phase 4 replay source). */
+export function ledgerFileName(seed: number): string {
+  return `city-${requireSeed(seed)}.actions.jsonl`;
+}
+
+/**
+ * Absolute ledger path for a seed, verified to sit inside `dir`.
+ * Same two gates as the snapshot path: derived filename, containment check.
+ */
+export function ledgerPathFor(seed: number, dir: string = SAVE_DIR): string {
+  return resolveInside(dir, ledgerFileName(seed));
+}
+
 /**
  * Is this filename one we could have written? Used when scanning the save dir
  * so a stray `city-<seed>.json.tmp` or a hand-edited file is not mistaken for
