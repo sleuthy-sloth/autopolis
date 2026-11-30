@@ -1,0 +1,69 @@
+# Autopolis — local stack.
+#
+#   docker compose up                 # server + client, mock agent (no API key needed)
+#   docker compose --profile llm up   # + local Ollama for real LLM decisions
+#
+# The engine is authoritative: it owns the simulation and the snapshots. The
+# client is a build-time-bound static bundle (VITE_AUTOPOLIS_WS_URL), so it
+# only needs to know where the engine's WebSocket is reachable from the
+# browser — which is your host, not the container name.
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    image: autopolis-server
+    container_name: autopolis-server
+    restart: unless-stopped
+    ports:
+      - '8788:8788'
+    environment:
+      PORT: 8788
+      # Snapshots persist in a named volume, never in the image layer.
+      AUTOPOLIS_SAVE_DIR: /data
+      # Unset by design: with no key the deterministic mock agent runs, so the
+      # stack is usable (and testable) with no LLM provider at all.
+      AUTOPOLIS_LLM_API_KEY: ${AUTOPOLIS_LLM_API_KEY:-}
+      AUTOPOLIS_LLM_BASE_URL: ${AUTOPOLIS_LLM_BASE_URL:-http://ollama:11434/v1}
+      AUTOPOLIS_LLM_MODEL: ${AUTOPOLIS_LLM_MODEL:-llama3.1:8b}
+      AUTOPOLIS_LLM_TIMEOUT_MS: ${AUTOPOLIS_LLM_TIMEOUT_MS:-10000}
+    volumes:
+      - autopolis-data:/data
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8788/health']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+      args:
+        # The browser opens this, so it must resolve on the host — keep
+        # localhost unless you are exposing the stack through a proxy.
+        VITE_AUTOPOLIS_WS_URL: ${VITE_AUTOPOLIS_WS_URL:-ws://localhost:8788}
+    image: autopolis-client
+    container_name: autopolis-client
+    restart: unless-stopped
+    ports:
+      - '5173:80'
+    depends_on:
+      server:
+        condition: service_healthy
+
+  ollama:
+    profiles: ['llm']
+    image: ollama/ollama:latest
+    container_name: autopolis-ollama
+    restart: unless-stopped
+    ports:
+      - '11434:11434'
+    volumes:
+      - autopolis-ollama:/root/.ollama
+
+volumes:
+  autopolis-data:
+  autopolis-ollama:

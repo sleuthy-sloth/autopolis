@@ -22,7 +22,6 @@ import {
   type SerializedGrid,
 } from '@autopolis/core';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { ActionExecutor, type ExecutionResult } from './agents/executor';
 import { generateCityEvents, stateOf, districtName, type EventState } from './events';
 import { mulberry32 } from '@autopolis/core';
@@ -31,24 +30,17 @@ const STARTING_TREASURY = 1000;
 const EVENT_LOG_CAP = 20;
 const HISTORY_CAP = 360; // ~6 minutes at 1 Hz
 
-/** Bump on breaking snapshot-shape changes; loaders refuse other versions. */
-const SAVE_FILE_VERSION = 1;
-
-/**
- * Snapshot directory — `data/` under the server cwd by default, overridable
- * with AUTOPOLIS_SAVE_DIR. Seed-keyed filenames (data/city-<seed>.json), so a
- * "New Seed" reset never overwrites another city's save.
- */
-export const SAVE_DIR = resolve(process.env.AUTOPOLIS_SAVE_DIR ?? 'data');
-
-/** Seed-keyed snapshot path, e.g. data/city-1337.json. */
-export function savePathFor(seed: number): string {
-  return join(SAVE_DIR, `city-${seed}.json`);
-}
+// Snapshot paths are never assembled here — saveSafety owns that (integer
+// seeds + containment check) and snapshotVersion owns the schema migrations.
+import { SAVE_DIR, savePathFor, checkSeed } from './saveSafety';
+import { SAVE_FILE_VERSION, SnapshotVersionError, migrateSnapshot } from './snapshotVersion';
+export { SAVE_DIR, savePathFor } from './saveSafety';
+export { SAVE_FILE_VERSION } from './snapshotVersion';
 
 /** Full disk snapshot of the city — plain JSON, no class instances. */
 export interface WorldSaveData {
-  version: typeof SAVE_FILE_VERSION;
+  /** Snapshot schema version — migrated on read, see snapshotVersion.ts. */
+  version: number;
   /** ISO timestamp of the write (human audit). */
   savedAt: string;
   /** World tick when the snapshot was written (client "last saved" readout). */
@@ -153,10 +145,8 @@ export class World {
    * reset is replayable from the same starting state.
    */
   reset(seed?: number): void {
-    this.seed =
-      Number.isInteger(seed) && (seed as number) >= 0 && (seed as number) < 1_000_000_000
-        ? (seed as number)
-        : (this.seed + 1) % 1_000_000_000;
+    const check = checkSeed(seed);
+    this.seed = check.ok ? check.seed : (this.seed + 1) % 1_000_000_000;
     this.tick = 0;
     this.lastSavedTick = null;
     this.lastSavedAt = null;
@@ -561,23 +551,23 @@ export class World {
   }
 }
 
-/** Read + validate a snapshot file. Throws on missing/corrupt/unsupported data. */
-function parseSaveFile(path: string): WorldSaveData {
+/**
+ * Read + validate a snapshot file: JSON parse, schema migration, shape check.
+ * Throws `SnapshotVersionError` (with a code) for anything we refuse, so the
+ * caller can log or reply with the real reason instead of guessing.
+ */
+export function parseSaveFile(path: string): WorldSaveData {
   const raw = readFileSync(path, 'utf8');
-  const data = JSON.parse(raw) as WorldSaveData;
-  if (data.version !== SAVE_FILE_VERSION) {
-    throw new Error(`unsupported snapshot version ${String(data.version)} (expected ${SAVE_FILE_VERSION})`);
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new SnapshotVersionError('not-a-snapshot', 'snapshot is not valid JSON');
   }
-  if (!data.grid || typeof data.seed !== 'number' || typeof data.tick !== 'number') {
-    throw new Error('snapshot missing required fields (grid/seed/tick)');
+  try {
+    return migrateSnapshot(json);
+  } catch (err) {
+    if (err instanceof SnapshotVersionError) throw err;
+    throw new SnapshotVersionError('not-a-snapshot', `snapshot could not be read: ${String(err)}`);
   }
-  if (
-    !Number.isInteger(data.grid.width) ||
-    !Number.isInteger(data.grid.height) ||
-    data.grid.width <= 0 ||
-    data.grid.height <= 0
-  ) {
-    throw new Error(`snapshot has invalid grid dimensions ${data.grid.width}x${data.grid.height}`);
-  }
-  return data;
 }

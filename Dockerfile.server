@@ -1,0 +1,33 @@
+# Core engine — Node 24 (matches CI), runs the workspace server.
+# The repo is a single npm workspace, so the whole tree has to be present for
+# `npm ci`; only node_modules is kept out of the layer.
+FROM node:24-alpine AS build
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages ./packages
+COPY apps ./apps
+COPY tsconfig.base.json vitest.config.mts ./
+# tsx (a devDependency) is what actually runs the TS server, so dev deps
+# stay in the image rather than being pruned into a broken runtime.
+RUN npm ci --ignore-scripts
+
+FROM node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8788 \
+    AUTOPOLIS_SAVE_DIR=/data
+
+# Runtime deps + the TS sources the server runs directly via tsx.
+COPY --from=build /app/node_modules ./node_modules
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages ./packages
+COPY apps ./apps
+
+# Snapshots live here; owned by the unprivileged node user, written by the app.
+RUN mkdir -p /data && chown -R node:node /data /app
+USER node
+
+EXPOSE 8788
+VOLUME ["/data"]
+CMD ["npm", "run", "start", "-w", "@autopolis/server"]

@@ -34,3 +34,23 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  rust:
+    name: Rust core parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # The Rust core must stay bit-for-bit with packages/core against the
+      # shared fixtures — this is Invariant 2 in AGENTS.md.
+      - name: Cargo test
+        run: cargo test --manifest-path rust/Cargo.toml --all
