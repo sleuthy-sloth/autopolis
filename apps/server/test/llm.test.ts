@@ -144,4 +144,60 @@ describe('completeJson', () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+
+describe('completeJson structured output', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('asks for JSON, and drops the request when the endpoint refuses it', async () => {
+    // Some OpenAI-compatible servers 400 on `response_format`. Rather than
+    // dying, the client retries once without it.
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(errResponse(400, 'Unsupported parameter: response_format'))
+      .mockResolvedValueOnce(okResponse(chatBody('{"ok":true}')));
+    vi.stubGlobal('fetch', fetchMock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const p = completeJson(cfg(), 'sys', 'user');
+    await vi.runAllTimersAsync();
+    await expect(p).resolves.toBe('{"ok":true}');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const first = JSON.parse(fetchMock.mock.calls[0][1].body as string) as Record<string, unknown>;
+    const second = JSON.parse(fetchMock.mock.calls[1][1].body as string) as Record<string, unknown>;
+    expect(first.response_format).toEqual({ type: 'json_object' });
+    expect(second.response_format).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('still fails fast on an unrelated 400', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(errResponse(400, 'invalid api key'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(completeJson(cfg(), 'sys', 'user')).rejects.toBeInstanceOf(LlmError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('appends the repair turn as an extra user message', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse(chatBody('{"fixed":1}')));
+    vi.stubGlobal('fetch', fetchMock);
+    const p = completeJson(cfg(), 'sys', 'user', { repair: 'fix your coordinates' });
+    await vi.runAllTimersAsync();
+    await expect(p).resolves.toBe('{"fixed":1}');
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(body.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+    expect(body.messages[2].content).toBe('fix your coordinates');
+  });
+});
+
 });

@@ -38,9 +38,24 @@ export const AgentActionSchema = z.object({
 
 export type AgentAction = z.infer<typeof AgentActionSchema>;
 
+export interface ParseIssue {
+  path: string;
+  message: string;
+}
+
+export interface ActionCoordinates {
+  from?: [number, number];
+  to?: [number, number];
+}
+
+/**
+ * Failure carries everything a retry needs to be corrected rather than
+ * repeated: the Zod issues themselves and whatever coordinates the model did
+ * send (even when they were the wrong type or out of bounds).
+ */
 export type ParseResult =
   | { ok: true; action: AgentAction }
-  | { ok: false; errors: string[] };
+  | { ok: false; errors: string[]; issues: ParseIssue[]; coordinates?: ActionCoordinates };
 
 /**
  * Parse + validate raw model output. Defensively strips markdown code fences
@@ -63,7 +78,11 @@ export function parseAgentAction(raw: string): ParseResult {
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { ok: false, errors: ['output is not valid JSON'] };
+    return {
+      ok: false,
+      errors: ['output is not valid JSON'],
+      issues: [{ path: '(output)', message: 'output is not valid JSON' }],
+    };
   }
   // Repair: point actions that omitted `to`.
   const candidate = parsed as { coordinates?: { from?: unknown; to?: unknown } };
@@ -79,7 +98,30 @@ export function parseAgentAction(raw: string): ParseResult {
   return {
     ok: false,
     errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+    issues: result.error.issues.map((i) => ({ path: i.path.join('.') || '(root)', message: i.message })),
+    coordinates: readCoordinates(candidate.coordinates),
   };
+}
+
+/**
+ * Best-effort read of whatever coordinates the model sent. Kept lenient on
+ * purpose — the point is to quote the rejected numbers back at the model, even
+ * when they were the wrong type.
+ */
+function readCoordinates(raw: unknown): ActionCoordinates | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const source = raw as { from?: unknown; to?: unknown };
+  const pair = (value: unknown): [number, number] | undefined => {
+    if (!Array.isArray(value) || value.length < 2) return undefined;
+    const [a, b] = value;
+    if (typeof a !== 'number' || typeof b !== 'number') return undefined;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return undefined;
+    return [a, b];
+  };
+  const from = pair(source.from);
+  const to = pair(source.to);
+  if (!from && !to) return undefined;
+  return { ...(from ? { from } : {}), ...(to ? { to } : {}) };
 }
 
 /** Deterministic action generator for the mock agent and tests. */

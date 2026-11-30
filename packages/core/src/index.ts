@@ -31,8 +31,19 @@ export {
   type ActionType,
   type AgentAction,
   type ParseResult,
+  type ParseIssue,
+  type ActionCoordinates,
 } from './schema';
-export { buildBriefing, briefingLegend, BRIEFING_GRID, type CityBriefing } from './briefing';
+export {
+  buildBriefing,
+  briefingLegend,
+  findHotspots,
+  BRIEFING_GRID,
+  MAX_HOTSPOTS,
+  type CityBriefing,
+  type Hotspot,
+  type HotspotKind,
+} from './briefing';
 export {
   SIM_SPEEDS,
   SPEED_LABELS,

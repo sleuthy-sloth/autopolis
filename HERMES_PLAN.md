@@ -17,7 +17,7 @@ in the repo. Current reality:
 | **P1** docker-compose | Missing → delivered in this phase. |
 | **P2** dirty-tile deltas | Already shipped (`world:state` / `world:delta` + `resync`). |
 | **P2** Pause / 1x / 2x / 5x speed | Shipped on `feat/phase-2-speed-controls`. |
-| **P3** personas, council log, hotspots | **Missing** (`reasoning` field already exists on `AgentActionSchema`). |
+| **P3** personas, council log, hotspots | Shipped on `feat/phase-3-multi-agent-council`. |
 | **P4** interrupts, action ledger, replay | **Missing.** |
 | **P5** clickable Stories, HUD observability, A* worker | **Missing.** |
 | **P6** `napi-rs` bridge, `AUTOPOLIS_CORE`, benchmark, changelog | **Missing** (Rust core itself exists and is parity-tested). |
@@ -57,7 +57,17 @@ tick interval without blocking the loop, cap live LLM cadence at high speed
 (mock mode scales freely), and add `⏸ 1x 2x 5x` buttons to the HUD. Validate
 with a 50-tick delta-vs-snapshot equivalence test.
 
-## Phase 3 — Multi-agent council, hotspots & structured retries
+## Phase 3 — Multi-agent council, hotspots & structured retries — DONE
+
+`apps/server/src/agents/personas.ts` (Mayor / City Planner / Developer) and
+`councilLog.ts` (5-entry rolling log, rationales trimmed to 140 chars) feed
+every prompt. `packages/core/src/briefing.ts` now emits `hotspots` — up to 3
+exact-coordinate clusters (unpowered homes, water gaps, road dead-ends) instead
+of leaving the model to convert an 8×8 block index. `llm.ts` asks for JSON and
+silently drops `response_format` when an endpoint refuses it, and a rejected
+reply is retried with a corrective turn quoting the validator errors *and* the
+coordinates it got wrong. Mock mode rotates the same three personas, so the
+council is rehearsable with no API key.
 
 `personas.ts` (Mayor / City Planner / Developer), a 5-entry rolling council log
 injected into prompts, `hotspots` with exact `(x, y)` on `CityBriefing`, a
