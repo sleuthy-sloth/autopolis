@@ -54,3 +54,4 @@ export {
   tickIntervalMs,
   type SimSpeed,
 } from './simSpeed';
+export { gridHash } from './hash';

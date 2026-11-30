@@ -13,6 +13,7 @@ import {
 } from '@autopolis/core';
 import type { World } from '../world';
 import { CouncilLog } from './councilLog';
+import type { InterruptReason } from './interrupts';
 import { personaForAgentId, type Persona } from './personas';
 
 export type DecideFn = (briefing: CityBriefing) => Promise<AgentAction> | AgentAction;
@@ -79,6 +80,23 @@ export class AgentRunner {
     } finally {
       this.inFlight.delete(spec.agentId);
     }
+  }
+
+  /**
+   * Convene the council now — something happened (treasury, coverage, or a
+   * human intervention). Returns null when every agent is busy, so an
+   * interrupt can never stack a second request on top of a slow first one.
+   *
+   * The urgency picks the responder: money trouble goes to the Mayor, a
+   * coverage hole to the Planner. Scheduling order still applies afterwards.
+   */
+  async runInterrupt(world: World, reason: InterruptReason): Promise<RunnerEvent | null> {
+    const preferred = reason === 'treasury' ? 'mayor_01' : 'city_planner_01';
+    const free = (agentId: string): AgentSpec | undefined =>
+      this.agents.find((s) => s.agentId === agentId && !this.inFlight.has(s.agentId));
+    const spec = free(preferred) ?? this.agents.find((s) => !this.inFlight.has(s.agentId));
+    if (!spec) return null;
+    return this.run(world, spec);
   }
 
   private applyDecided(world: World, spec: AgentSpec, decided: AgentAction): RunnerEvent {
