@@ -16,7 +16,7 @@ in the repo. Current reality:
 | **P1** GitHub Actions CI | Already shipped (`.github/workflows/ci.yml`). Rust job added. |
 | **P1** docker-compose | Missing → delivered in this phase. |
 | **P2** dirty-tile deltas | Already shipped (`world:state` / `world:delta` + `resync`). |
-| **P2** Pause / 1x / 2x / 5x speed | **Missing.** |
+| **P2** Pause / 1x / 2x / 5x speed | Shipped on `feat/phase-2-speed-controls`. |
 | **P3** personas, council log, hotspots | **Missing** (`reasoning` field already exists on `AgentActionSchema`). |
 | **P4** interrupts, action ledger, replay | **Missing.** |
 | **P5** clickable Stories, HUD observability, A* worker | **Missing.** |
@@ -26,9 +26,6 @@ Note: no Rust toolchain on this host — `cargo test` is verified by the CI `rus
 job, not locally. Say so in any completion report instead of implying it ran.
 
 ## Phase 1 — Security hardening, snapshot schema versioning & CI/CD
-
-Build the safety net first so later phases are verified automatically and
-persistence is safe.
 
 1. **Seed sanitisation.** One module (`apps/server/src/saveSafety.ts`) owns the
    only code that turns input into a snapshot path: integer-only seeds, then a
@@ -45,7 +42,15 @@ persistence is safe.
 
 Constraints: no tick-math or fixture changes; atomic tmp+rename writes preserved.
 
-## Phase 2 — Speed controls (deltas already shipped)
+## Phase 2 — Speed controls (deltas already shipped) — DONE
+
+`packages/core/src/simSpeed.ts` is the shared contract (`0 | 1 | 2 | 5`),
+`apps/server/src/tickLoop.ts` is a self-rescheduling clock (speed re-times the
+next tick, pause schedules nothing, a throwing tick cannot kill the engine),
+WS `set_speed` is validated against the contract with a structured error, every
+client learns the current speed on `world:state` and on change, and live LLM
+calls are rate-limited in wall-clock time (`AUTOPOLIS_LLM_MIN_INTERVAL_MS`,
+default 5 s) so fast-forward multiplies ticks, not the token bill.
 
 Add `{ type: 'set_speed', speed: 0 | 1 | 2 | 5 }` to the WS protocol, scale the
 tick interval without blocking the loop, cap live LLM cadence at high speed

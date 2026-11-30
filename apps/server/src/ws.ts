@@ -13,6 +13,7 @@
  *       { type: 'command', command, amount } — god-mode commands ('grant')
  *       { type: 'resync' }           — the client lost sync (its baseTick no
  *                                      longer matches); reply with a full state
+ *       { type: 'set_speed', speed } — 0 pauses the clock, 1/2/5 speed it up
  *
  * Inbound actions are validated against the same Zod contract the LLM
  * pipeline uses — a malformed god action gets a structured error reply and
@@ -21,7 +22,7 @@
  */
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
-import { AgentActionSchema, type AgentAction } from '@autopolis/core';
+import { AgentActionSchema, SIM_SPEEDS, isSimSpeed, type AgentAction, type SimSpeed } from '@autopolis/core';
 import { checkSeed } from './saveSafety';
 
 export interface WsHandlers {
@@ -30,6 +31,7 @@ export interface WsHandlers {
   onReset: (seed?: number) => void;
   onGodAction: (action: AgentAction) => void;
   onCommand: (command: string, amount?: number, value?: string) => void;
+  onSetSpeed: (speed: SimSpeed) => void;
 }
 
 /** Largest inbound frame accepted (god actions and commands are tiny JSON). */
@@ -99,6 +101,18 @@ export function attachWs(server: Server, handlers: WsHandlers): (msg: unknown) =
         handlers.onGodAction(parsed.data);
       } else if (msg.type === 'command') {
         handlers.onCommand(String(msg.command ?? ''), Number(msg.amount ?? 0), msg.value !== undefined ? String(msg.value) : undefined);
+      } else if (msg.type === 'set_speed') {
+        // Speed is a closed set: 0 (pause), 1, 2, 5. Anything else is refused
+        // with the list it must pick from — quietly clamping it would hide a
+        // broken client, and honouring a big number would hammer the LLM.
+        if (!isSimSpeed(msg.speed)) {
+          malformed += 1;
+          const details = `speed must be one of ${SIM_SPEEDS.join(', ')} (got ${JSON.stringify(msg.speed ?? null)})`;
+          console.warn(`[autopolis:ws] dropped set_speed #${malformed}: ${details}`);
+          socket.send(JSON.stringify({ type: 'error', error: 'invalid speed', details }));
+          return;
+        }
+        handlers.onSetSpeed(msg.speed);
       }
     });
     socket.on('close', () => clients.delete(socket));

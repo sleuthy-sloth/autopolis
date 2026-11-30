@@ -69,6 +69,7 @@ describe('WebSocket reset seed', () => {
       },
       onGodAction: () => {},
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -87,6 +88,7 @@ describe('WebSocket reset seed', () => {
       },
       onGodAction: () => {},
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -107,6 +109,7 @@ describe('WebSocket god-action validation', () => {
         received.push(a);
       },
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -139,6 +142,7 @@ describe('WebSocket god-action validation', () => {
         received.push(a);
       },
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -165,6 +169,7 @@ describe('WebSocket god-action validation', () => {
         received.push(a);
       },
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -208,6 +213,7 @@ describe('WebSocket god-action validation', () => {
         received.push(a);
       },
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     await nextMessage(ws); // consume the world:state sent on connect
@@ -238,6 +244,7 @@ describe('WebSocket resync', () => {
       onReset: () => {},
       onGodAction: () => {},
       onCommand: () => {},
+      onSetSpeed: () => {},
     });
     const ws = await connect(port);
     const first = await nextMessage(ws);
@@ -247,5 +254,63 @@ describe('WebSocket resync', () => {
     const second = await nextMessage(ws);
     expect(second.type).toBe('world:state');
     expect(second.tick).toBe(99);
+  });
+});
+
+describe('WebSocket set_speed', () => {
+  it('forwards a contract speed to the loop owner', async () => {
+    const speeds: number[] = [];
+    const { port } = await startServer({
+      onConnect: () => ({ tick: 0, speed: 1 }),
+      onResync: () => ({ tick: 0 }),
+      onReset: () => {},
+      onGodAction: () => {},
+      onCommand: () => {},
+      onSetSpeed: (speed) => speeds.push(speed),
+    });
+    const ws = await connect(port);
+    await nextMessage(ws); // world:state — includes the current speed
+    for (const speed of [5, 0, 2]) {
+      ws.send(JSON.stringify({ type: 'set_speed', speed }));
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(speeds).toEqual([5, 0, 2]);
+  });
+
+  it('refuses anything outside the speed contract instead of clamping it', async () => {
+    let called = 0;
+    const { port } = await startServer({
+      onConnect: () => ({ tick: 0 }),
+      onResync: () => ({ tick: 0 }),
+      onReset: () => {},
+      onGodAction: () => {},
+      onCommand: () => {},
+      onSetSpeed: () => { called += 1; },
+    });
+    const ws = await connect(port);
+    await nextMessage(ws);
+    for (const speed of [1000, -1, 1.5, '5', null]) {
+      ws.send(JSON.stringify({ type: 'set_speed', speed }));
+      const reply = await nextMessage(ws);
+      expect(reply.type).toBe('error');
+      expect(reply.error).toBe('invalid speed');
+      expect(String(reply.details)).toContain('0, 1, 2, 5');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(called).toBe(0);
+  });
+
+  it('tells a joining client which speed the city is running at', async () => {
+    const { port } = await startServer({
+      onConnect: () => ({ tick: 0, speed: 5 }),
+      onResync: () => ({ tick: 0 }),
+      onReset: () => {},
+      onGodAction: () => {},
+      onCommand: () => {},
+      onSetSpeed: () => {},
+    });
+    const ws = await connect(port);
+    const state = await nextMessage(ws);
+    expect(state.speed).toBe(5);
   });
 });

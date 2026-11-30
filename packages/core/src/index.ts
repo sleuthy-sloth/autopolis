@@ -33,3 +33,13 @@ export {
   type ParseResult,
 } from './schema';
 export { buildBriefing, briefingLegend, BRIEFING_GRID, type CityBriefing } from './briefing';
+export {
+  SIM_SPEEDS,
+  SPEED_LABELS,
+  BASE_TICK_MS,
+  DEFAULT_SIM_SPEED,
+  isSimSpeed,
+  normalizeSpeed,
+  tickIntervalMs,
+  type SimSpeed,
+} from './simSpeed';

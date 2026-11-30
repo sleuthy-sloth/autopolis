@@ -379,6 +379,36 @@ describe('delta messages', () => {
     expect(delta!.tiles).toHaveLength(0);
   });
 
+  it('50 consecutive deltas reconstruct the grid byte-identically', () => {
+    // The whole point of delta sync: a client that patches 50 deltas onto its
+    // base must end up with exactly the grid a fresh full sync would have
+    // delivered. Any drift here shows up as corrupted terrain in the viewport.
+    const live = new World(4242);
+    for (let i = 0; i < 220; i++) live.step(); // past the first growth waves
+
+    const initial = live.stateMessage() as {
+      grid: { types: number[]; elevations: number[] };
+    };
+    const clientTypes = [...initial.grid.types];
+    const clientElevations = [...initial.grid.elevations];
+
+    for (let i = 0; i < 50; i++) {
+      live.step();
+      const delta = live.deltaMessage() as { type: string; tiles: [number, number, number][] };
+      expect(delta.type).toBe('world:delta');
+      for (const [index, type, elevation] of delta.tiles) {
+        clientTypes[index] = type;
+        clientElevations[index] = elevation;
+      }
+    }
+
+    const full = live.stateMessage() as {
+      grid: { types: number[]; elevations: number[] };
+    };
+    expect(clientTypes).toEqual(full.grid.types);
+    expect(clientElevations).toEqual(full.grid.elevations);
+  });
+
   it('delta falls back to a full state when there is no base (fresh world, after reset)', () => {
     const world = new World(1337);
     // No stateMessage sent yet — no base snapshot.

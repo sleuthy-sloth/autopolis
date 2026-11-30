@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SpatialGrid, generateTerrain, TILE_TYPES, type CityStats } from '@autopolis/core';
+import { SpatialGrid, generateTerrain, TILE_TYPES, type CityStats, type SimSpeed } from '@autopolis/core';
 import { CityScene, type OverlayMode, type SceneStats, type TileSelection, type Weather } from './engine/CityScene';
 import type { DisasterKind } from './engine/DisasterFX';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -139,7 +139,7 @@ export default function App() {
     });
   }, []);
 
-  const { status, tick, send, godAction, command } = useEngine(undefined, handleState);
+  const { status, tick, speed, send, godAction, command } = useEngine(undefined, handleState);
   sendRef.current = send;
 
   // Mount the scene once; grid swaps happen in place via replaceGrid.
@@ -197,6 +197,12 @@ export default function App() {
     if (status === 'connected') godAction(a);
   };
 
+  // Speed lives on the engine (it owns the clock); the HUD only asks. The
+  // reply comes back as its own `speed` message and updates every client.
+  const changeSpeed = (next: SimSpeed): void => {
+    if (status === 'connected') send({ type: 'set_speed', speed: next });
+  };
+
   const grantTreasury = (): void => {
     if (status === 'connected') command('grant', 1000);
   };
@@ -248,7 +254,8 @@ export default function App() {
       <div className="vignette" />
       <HUD selection={selection} cityStats={serverWorld?.stats ?? null} city={serverWorld?.city ?? null}
         serverStatus={status} hasWorld={serverWorld !== null} overlay={overlay} hasResources={hasResources}
-        activePanel={activePanel} onPanelChange={changePanel} onOverlayChange={setOverlay} panelContent={panelContent} />
+        activePanel={activePanel} onPanelChange={changePanel} onOverlayChange={setOverlay} panelContent={panelContent}
+        speed={speed} onSpeedChange={changeSpeed} />
       {confirmation && <ConfirmDialog
         title={confirmation === 'new-city' ? 'Start a new city?' : confirmation === 'load' ? 'Load your saved city?' : `Trigger ${pendingDisaster}?`}
         description={confirmation === 'disaster' ? 'This damages the current city and costs treasury funds.' : 'This replaces the current world. Unsaved progress may be lost.'}
