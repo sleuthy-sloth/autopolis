@@ -11,12 +11,15 @@ Autopolis is a decoupled 3-tier emergent AI city simulation.
   - `grid.ts` (`SpatialGrid`), `tiles.ts` (tile registry), `rng.ts` (mulberry32 PRNG),
     `noise.ts`, `terrain.ts`, `development.ts`, `resources.ts`, `roadgraph.ts`,
     `pathfinding.ts`, `briefing.ts` (`CityBriefing`: 8×8 dominance map + stats),
-    `schema.ts` (`AgentActionSchema` + `parseAgentAction`), `snapshot.ts` (LLM-facing view).
+    `schema.ts` (`AgentActionSchema` + `parseAgentAction`), `snapshot.ts` (LLM-facing view),
+    `briefing.ts` also emits `hotspots`: up to 3 exact-coordinate problems to act on.
   - `test/contract.fixture.json` — shared TS↔Rust golden fixture (`GEN_CONTRACT=1` regenerates).
 - `apps/server/` — Node engine (port 8788, 1 Hz tick loop, WS broadcast, `/health`, disk snapshots).
   - `src/world.ts` (`World`: state, save/load, step, disasters),
     `src/ws.ts` (WS bridge), `src/index.ts` (bootstrap + tick loop),
-    `src/events.ts` (newsfeed), `src/agents/` (`runner.ts`, `executor.ts`, `llm.ts`, `prompt.ts`, `mock.ts`).
+    `src/events.ts` (newsfeed), `src/agents/` (`runner.ts`, `executor.ts`, `llm.ts`,
+    `prompt.ts`, `mock.ts`, `personas.ts` (Mayor/Planner/Developer mandates),
+    `councilLog.ts` (5-entry rolling memory injected into prompts)).
 - `apps/client/` — Vite + React + Three.js viewport (port 5173).
   - `src/engine/` (`CityScene`, `TileRenderer`, `WeatherSystem`, `InputHandler`, `DisasterFX`),
     `src/useEngine.ts` (WS client + delta applier), `src/ui/` (HUD, Stories, Charts, GodPanel, CityControls).

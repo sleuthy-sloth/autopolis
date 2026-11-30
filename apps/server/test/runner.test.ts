@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseAgentAction, makeAction, AgentActionSchema } from '@autopolis/core';
-import { MockAgent } from '../src/agents/mock';
+import { MockAgent, mockCouncil } from '../src/agents/mock';
 import { AgentRunner } from '../src/agents/runner';
+import { CouncilLog } from '../src/agents/councilLog';
+import { personaForAgentId } from '../src/agents/personas';
+import type { AgentAction, CityBriefing } from '@autopolis/core';
 import { World } from '../src/world';
 
 describe('MockAgent', () => {
@@ -55,7 +58,9 @@ describe('AgentRunner', () => {
     const spec = runner.due(w)!;
     const outcome = await runner.run(w, spec);
     expect(outcome.applied).toBe(true);
-    expect(w.events[0]).toContain('city_planner_01');
+    // The planner now aims at whatever the briefing flags worst, so the city
+    // may report a coverage milestone first — its own move is still logged.
+    expect(w.events.join(' | ')).toContain('city_planner_01');
   });
 
   it('does not overlap runs for the same agent (concurrency guard)', async () => {
@@ -154,4 +159,52 @@ describe('parseAgentAction', () => {
     const notJson = parseAgentAction('I think we should build more roads.');
     expect(notJson.ok).toBe(false);
   });
+
+
+describe('AgentRunner council memory', () => {
+  it('records every decision so the next speaker can react to it', async () => {
+    const council = new CouncilLog();
+    const w = new World(1337);
+    for (let i = 0; i < 200; i++) w.step();
+    const agents = mockCouncil().map((mock, index) => ({
+      agentId: mock.agentId,
+      persona: personaForAgentId(mock.agentId),
+      decide: (b: CityBriefing) => mock.decide(b),
+      intervalTicks: 15,
+      minTick: 120 + index * 5,
+    }));
+    const runner = new AgentRunner(agents, council);
+
+    for (let i = 0; i < agents.length; i++) {
+      const due = runner.due(w);
+      expect(due).not.toBeNull();
+      await runner.run(w, due!);
+    }
+    expect(council.length).toBe(3);
+    const personas = council.list().map((e) => e.persona);
+    expect(personas).toEqual(['Mayor', 'City Planner', 'Developer']);
+    for (const entry of council.list()) expect(entry.rationale.length).toBeGreaterThan(0);
+  });
+
+  it('remembers rejected decisions too', async () => {
+    const council = new CouncilLog();
+    const w = new World(1337);
+    w.step(); // due() needs at least one tick since the last run
+    const runner = new AgentRunner(
+      [{
+        agentId: 'mayor_01',
+        persona: personaForAgentId('mayor_01'),
+        decide: () => ({ action: 'FLY_TO_MOON' }) as unknown as AgentAction,
+        intervalTicks: 1,
+        minTick: 0,
+      }],
+      council,
+    );
+    const event = await runner.run(w, runner.due(w)!);
+    expect(event.applied).toBe(false);
+    expect(council.length).toBe(1);
+    expect(council.list()[0].applied).toBe(false);
+  });
+});
+
 });

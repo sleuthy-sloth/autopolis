@@ -439,7 +439,17 @@ export class World {
 
   /** Compressed agent-facing view of the city. */
   briefing(): CityBriefing {
-    return buildBriefing(this.grid, this.stats, this.treasury, this.taxRate, this.events, this.tick);
+    // Resource grids go in so the briefing can name *where* the city is
+    // unserved — coverage percentages alone can't be acted on.
+    return buildBriefing(
+      this.grid,
+      this.stats,
+      this.treasury,
+      this.taxRate,
+      this.events,
+      this.tick,
+      { power: this.resources.power, water: this.resources.water },
+    );
   }
 
   /** Rebuild derived state (road graph, resource grids, stats) from the grid. */

@@ -43,6 +43,11 @@ export interface CompleteJsonOptions {
   /** Called with the response's token usage (when the provider reports it),
    *  so the caller can enforce a budget. */
   onUsage?: (usage: LlmUsage) => void;
+  /**
+   * An extra user turn appended after the original prompt — used to hand the
+   * model its validator errors so a retry is a correction, not a re-roll.
+   */
+  repair?: string;
 }
 
 /**
@@ -59,6 +64,35 @@ export async function completeJson(
   opts: CompleteJsonOptions = {},
 ): Promise<string> {
   if (!cfg.apiKey) throw new LlmError('no AUTOPOLIS_LLM_API_KEY configured');
+  // Structured output is a request, not an assumption: endpoints that reject
+  // `response_format` get one silent downgrade instead of a dead pipeline.
+  try {
+    return await attemptLoop(cfg, system, user, opts, true);
+  } catch (err) {
+    if (isUnsupportedResponseFormat(err)) {
+      console.warn(
+        '[autopolis] endpoint rejected response_format — retrying without structured output',
+      );
+      return await attemptLoop(cfg, system, user, opts, false);
+    }
+    throw err;
+  }
+}
+
+/** True when the endpoint refused `response_format` rather than our request. */
+function isUnsupportedResponseFormat(err: unknown): boolean {
+  if (!(err instanceof LlmError)) return false;
+  if (!/LLM HTTP 400/.test(err.message)) return false;
+  return /response_format|json_object|json_schema|structured/i.test(err.message);
+}
+
+async function attemptLoop(
+  cfg: LlmConfig,
+  system: string,
+  user: string,
+  opts: CompleteJsonOptions,
+  useResponseFormat: boolean,
+): Promise<string> {
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < cfg.maxAttempts; attempt++) {
     if (attempt > 0) {
@@ -67,7 +101,7 @@ export async function completeJson(
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
     try {
-      return await completeJsonOnce(cfg, system, user, opts);
+      return await completeJsonOnce(cfg, system, user, opts, useResponseFormat);
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
       if (!isTransient(lastErr)) throw lastErr;
@@ -94,6 +128,7 @@ async function completeJsonOnce(
   system: string,
   user: string,
   opts: CompleteJsonOptions,
+  useResponseFormat = true,
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
@@ -112,10 +147,12 @@ async function completeJsonOnce(
         model: cfg.model,
         temperature: cfg.temperature,
         max_tokens: 500,
-        response_format: { type: 'json_object' },
+        ...(useResponseFormat ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
+          // The corrective turn, when the previous reply failed validation.
+          ...(opts.repair ? [{ role: 'user', content: opts.repair }] : []),
         ],
       }),
     });

@@ -12,6 +12,8 @@ import {
   type CityBriefing,
 } from '@autopolis/core';
 import type { World } from '../world';
+import { CouncilLog } from './councilLog';
+import { personaForAgentId, type Persona } from './personas';
 
 export type DecideFn = (briefing: CityBriefing) => Promise<AgentAction> | AgentAction;
 
@@ -20,6 +22,8 @@ export interface AgentSpec {
   decide: DecideFn;
   intervalTicks: number;
   minTick: number;
+  /** Optional council persona — sets the mandate and the reported title. */
+  persona?: Persona;
 }
 
 export interface RunnerEvent {
@@ -31,6 +35,8 @@ export interface RunnerEvent {
 
 export class AgentRunner {
   private lastTick: Record<string, number> = {};
+  /** Shared rolling memory of recent decisions, injected into prompts. */
+  readonly council: CouncilLog;
   /**
    * Agents with a decision currently in flight. The LLM timeout (10 s) is
    * close to the 15-tick interval, so without this a slow call would overlap
@@ -39,7 +45,9 @@ export class AgentRunner {
    */
   private inFlight = new Set<string>();
 
-  constructor(readonly agents: AgentSpec[]) {}
+  constructor(readonly agents: AgentSpec[], council: CouncilLog = new CouncilLog()) {
+    this.council = council;
+  }
 
   /** True when some agent is due to decide at the current tick. */
   due(world: World): AgentSpec | null {
@@ -81,19 +89,58 @@ export class AgentRunner {
     if (action.agent_id !== spec.agentId) action = { ...action, agent_id: spec.agentId };
     const parsed = AgentActionSchema.safeParse(action);
     if (!parsed.success) {
-      return {
+      const event: RunnerEvent = {
         agentId: spec.agentId,
         action: null,
         applied: false,
         message: `invalid action: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
       };
+      // Recorded without a rationale — the action never parsed.
+      const persona = spec.persona ?? personaForAgentId(spec.agentId);
+      this.council.record({
+        tick: world.tick,
+        agentId: spec.agentId,
+        persona: persona.title,
+        rationale: '',
+        summary: event.message,
+        applied: false,
+      });
+      return event;
     }
     const result = world.applyAction(parsed.data);
-    return {
+    const event: RunnerEvent = {
       agentId: spec.agentId,
       action: parsed.data,
       applied: result.ok,
       message: result.message,
     };
+    this.remember(world, spec, event, parsed.data.reasoning);
+    return event;
   }
+
+  /**
+   * Leave a note for the next speaker. Failures are recorded too: knowing that
+   * the Developer's rezoning was rejected stops the Mayor from building on it.
+   */
+  private remember(world: World, spec: AgentSpec, event: RunnerEvent, rationale: string): void {
+    const persona = spec.persona ?? personaForAgentId(spec.agentId);
+    this.council.record({
+      tick: world.tick,
+      agentId: spec.agentId,
+      persona: persona.title,
+      rationale,
+      summary: event.action ? describeAction(event.action) : event.message,
+      applied: event.applied,
+    });
+  }
+}
+
+/** One-line human summary of an action, for the council log and newsfeed. */
+function describeAction(action: AgentAction): string {
+  const { from, to } = action.coordinates;
+  const where = `(${from[0]},${from[1]})` + (to[0] !== from[0] || to[1] !== from[1] ? `→(${to[0]},${to[1]})` : '');
+  const detail = Object.entries(action.metadata ?? {})
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .join(' ');
+  return `${action.action} ${where}${detail ? ` [${detail}]` : ''}`;
 }

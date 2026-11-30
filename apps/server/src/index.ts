@@ -29,10 +29,12 @@ import { parseAgentAction, type AgentAction, type CityBriefing } from '@autopoli
 import { DEFAULT_SIM_SPEED, type SimSpeed } from '@autopolis/core';
 import { World, savePathFor } from './world';
 import { attachWs } from './ws';
-import { AgentRunner, type DecideFn } from './agents/runner';
+import { AgentRunner, type AgentSpec, type DecideFn } from './agents/runner';
 import { MockAgent } from './agents/mock';
+import { CouncilLog } from './agents/councilLog';
+import { PERSONAS, type Persona } from './agents/personas';
 import { completeJson, llmConfigFromEnv, type LlmConfig } from './agents/llm';
-import { systemPrompt, userPrompt } from './agents/prompt';
+import { systemPrompt, userPrompt, retryPrompt } from './agents/prompt';
 import { createTickLoop } from './tickLoop';
 
 const PORT = Number(process.env.PORT ?? 8788);
@@ -69,10 +71,11 @@ const LLM_MIN_INTERVAL_MS = Number(process.env.AUTOPOLIS_LLM_MIN_INTERVAL_MS ?? 
  * Token usage is tracked across calls; once the budget is spent the mock
  * agent takes over for the rest of the process (logged once).
  */
-function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): DecideFn {
+function makeLlmDecide(cfg: LlmConfig, persona: Persona, fallback: DecideFn, council: CouncilLog): DecideFn {
   let tokensUsed = 0;
   let budgetLogged = false;
   let lastCallAt = 0;
+  const agentId = persona.agentId;
   return async (briefing: CityBriefing): Promise<AgentAction> => {
     if (LLM_MAX_TOKENS > 0 && tokensUsed >= LLM_MAX_TOKENS) {
       if (!budgetLogged) {
@@ -89,9 +92,13 @@ function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): Dec
       return fallback(briefing);
     }
     lastCallAt = Date.now();
+    // Turn 1 sees the mandate, the hotspots, and what the council just did.
+    const prompt = userPrompt(briefing, council.toPromptLines());
+    let repair: string | undefined;
     let lastErrors = '';
     for (let attempt = 0; attempt < 2; attempt++) {
-      const raw = await completeJson(cfg, systemPrompt(agentId), userPrompt(briefing), {
+      const raw = await completeJson(cfg, systemPrompt(agentId, persona), prompt, {
+        repair,
         onUsage: (usage) => {
           tokensUsed += usage.totalTokens;
         },
@@ -99,25 +106,41 @@ function makeLlmDecide(cfg: LlmConfig, agentId: string, fallback: DecideFn): Dec
       const parsed = parseAgentAction(raw);
       if (parsed.ok) return parsed.action;
       lastErrors = parsed.errors.join('; ');
+      // Ask again, but say exactly what was wrong and quote the coordinates
+      // back — a retry that only says "try harder" gets the same garbage.
+      repair = retryPrompt({
+        issues: parsed.issues,
+        coordinates: parsed.coordinates,
+        width: briefing.width,
+        height: briefing.height,
+      });
     }
     throw new Error(`agent returned invalid JSON (${lastErrors})`);
   };
 }
 
 const llm = llmConfigFromEnv();
-const mock = new MockAgent('city_planner_01');
-const runner = new AgentRunner([
-  {
-    agentId: 'city_planner_01',
+const council = new CouncilLog();
+const mocks = new Map(PERSONAS.map((p) => [p.agentId, new MockAgent(p)]));
+/**
+ * The council. Three personas take turns every `intervalTicks`; staggered
+ * `minTick`s stop them all speaking on the same tick, and the shared council
+ * log means each one reacts to what the others just did.
+ */
+const agents: AgentSpec[] = PERSONAS.map((persona, index) => {
+  const mock = mocks.get(persona.agentId) ?? new MockAgent(persona);
+  const localDecide: DecideFn = (b) => mock.decide(b);
+  return {
+    agentId: persona.agentId,
+    persona,
     intervalTicks: 15,
-    minTick: 120,
-    decide: llm.apiKey
-      ? makeLlmDecide(llm, 'city_planner_01', (b) => mock.decide(b))
-      : (b) => mock.decide(b),
-  },
-]);
+    minTick: 120 + index * 5,
+    decide: llm.apiKey ? makeLlmDecide(llm, persona, localDecide, council) : localDecide,
+  };
+});
+const runner = new AgentRunner(agents, council);
 console.log(
-  `[autopolis] agent pipeline: ${llm.apiKey ? `LLM (${llm.model}) via ${llm.baseUrl}` : 'MOCK (set AUTOPOLIS_LLM_API_KEY for a real model — OpenRouter free works)'}`,
+  `[autopolis] council: ${PERSONAS.map((p) => p.title).join(' / ')} — ${llm.apiKey ? `LLM (${llm.model}) via ${llm.baseUrl}` : 'MOCK (set AUTOPOLIS_LLM_API_KEY for a real model — OpenRouter free works)'}`,
 );
 
 /**

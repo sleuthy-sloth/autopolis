@@ -9,12 +9,19 @@ import {
   BRIEFING_GRID,
   type CityBriefing,
 } from '@autopolis/core';
+import type { Persona } from './personas';
+import type { ParseIssue, ActionCoordinates } from '@autopolis/core';
 
-export function systemPrompt(agentId: string): string {
+export function systemPrompt(agentId: string, persona?: Persona): string {
   return [
-    `You are ${agentId}, the City Planner agent in Autopolis, an emergent city simulation.`,
+    persona
+      ? `You are the ${persona.title} (${agentId}) on the Autopolis city council, an emergent city simulation.`
+      : `You are ${agentId}, the City Planner agent in Autopolis, an emergent city simulation.`,
     'You make ONE decision per turn to grow or improve the city.',
     '',
+    ...(persona
+      ? [persona.mandate, '', 'YOUR PRIORITIES:', ...persona.priorities.map((p) => `  - ${p}`), '']
+      : []),
     'ACTIONS (choose exactly one):',
     ...ACTION_TYPES.map((a) => `  ${a}`),
     '',
@@ -36,7 +43,7 @@ export function systemPrompt(agentId: string): string {
   ].join('\n');
 }
 
-export function userPrompt(b: CityBriefing): string {
+export function userPrompt(b: CityBriefing, council: string[] = []): string {
   const { stats } = b;
   const block = Math.max(1, Math.ceil(b.width / BRIEFING_GRID));
   const lines = [
@@ -54,7 +61,58 @@ export function userPrompt(b: CityBriefing): string {
     // separator makes rows unparseable (is "1011" 10+11 or 1+0+1+1?).
     b.map.map((row) => row.join(' ')).join('\n'),
     '',
-    'Choose ONE action. Consider coverage gaps, disconnected roads, and treasury.',
+    hotspotSection(b),
+    ...(council.length
+      ? ['', 'COUNCIL LOG (recent decisions by the other members — react to these, do not repeat them):', ...council.map((l) => `  ${l}`)]
+      : []),
+    '',
+    'Choose ONE action. Consider the hotspots above, coverage gaps, disconnected roads, and treasury.',
   ].join('\n');
   return lines;
+}
+
+/**
+ * Hotspots, in prompt form. Coordinates are exact so the model can copy them
+ * straight into `coordinates.from` instead of converting a block index.
+ */
+function hotspotSection(b: CityBriefing): string {
+  if (!b.hotspots || b.hotspots.length === 0) return 'HOTSPOTS: none — no coverage gaps or road dead-ends found.';
+  return [
+    'HOTSPOTS (exact coordinates — put these straight into your action):',
+    ...b.hotspots.map(
+      (h) => `  - (${h.x},${h.y}) ${h.kind} severity ${h.severity.toFixed(2)}: ${h.note}`,
+    ),
+  ].join('\n');
+}
+
+/**
+ * The corrective turn after a rejected reply.
+ *
+ * Two things make a retry worth spending tokens on: the exact validator
+ * complaints, and a quote of the coordinates that were rejected. Without the
+ * second, a model that invented (99, -3) will happily invent it again.
+ */
+export function retryPrompt(input: {
+  issues: ParseIssue[];
+  coordinates?: ActionCoordinates;
+  width: number;
+  height: number;
+}): string {
+  const lines = [
+    'Your last reply was REJECTED by the action validator. Return one corrected JSON object — nothing else.',
+    '',
+    'VALIDATOR ERRORS:',
+    ...input.issues.map((i) => `  - ${i.path}: ${i.message}`),
+  ];
+  if (input.coordinates) {
+    const { from, to } = input.coordinates;
+    const shown = `from=${from ? `[${from[0]}, ${from[1]}]` : 'missing'} to=${to ? `[${to[0]}, ${to[1]}]` : 'missing'}`;
+    lines.push('', `REJECTED COORDINATES: ${shown}`);
+  }
+  lines.push(
+    '',
+    `Valid coordinates are integers x in 0-${input.width - 1}, y in 0-${input.height - 1}.`,
+    'Both `from` and `to` must be present, even for point actions (set to = from).',
+  );
+  return lines.join('\n');
 }
