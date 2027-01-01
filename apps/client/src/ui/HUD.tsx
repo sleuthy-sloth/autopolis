@@ -60,7 +60,9 @@ export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overla
       <div className="brand"><span className="brand-mark" aria-hidden="true">◈</span><div><h1>Autopolis</h1><p>A city that grows itself</p></div></div>
       <div className="world-status">
         {city && <span className="weather-label">{city.weather === 'clear' ? 'Clear skies' : city.weather === 'rain' ? 'Rain' : 'Storm'}</span>}
-        <span className={`server ${connected ? 'ok' : 'warn'}`} role="status"><span className="dot" />{connected ? 'City live' : serverStatus === 'connecting' ? 'Connecting' : serverStatus === 'offline' ? 'Engine offline' : 'Reconnecting'}</span>
+        {/* Status lives in the words, not a decorative dot: the tone class
+            tints the label itself, so the state never rides on color alone. */}
+        <span className={`server ${connected ? 'ok' : 'warn'}`} role="status">{connected ? 'City live' : serverStatus === 'connecting' ? 'Connecting' : serverStatus === 'offline' ? 'Engine offline' : 'Reconnecting'}</span>
       </div>
     </header>
     <div className="metrics" aria-label="City health">
