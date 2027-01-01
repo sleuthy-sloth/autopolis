@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { HUD } from '../ui/HUD';
 import { render, button } from '../../test/render';
 import type { SimSpeed } from '@autopolis/core';
+import type { CouncilStatus } from '../useEngine';
 function props() {
   return { selection: null, cityStats: null, city: null, serverStatus: 'connected' as const,
     hasWorld: false, overlay: 'none' as const, hasResources: false, activePanel: null,
     onPanelChange: vi.fn(), onOverlayChange: vi.fn(), panelContent: null,
-    speed: 1 as SimSpeed, onSpeedChange: vi.fn() };
+    speed: 1 as SimSpeed, onSpeedChange: vi.fn(), council: null as CouncilStatus | null };
 }
 describe('observatory shell', () => {
   it('shows unavailable metrics rather than inventing city values', () => {
@@ -78,6 +79,60 @@ describe('simulation speed controls', () => {
     expect(speedButton(h.container, 'Pause the city').disabled).toBe(true);
     act(() => speedButton(h.container, 'Pause the city').click());
     expect(p.onSpeedChange).not.toHaveBeenCalled();
+    h.unmount();
+  });
+});
+
+describe('council observability', () => {
+  it('stays quiet until the engine reports a council', () => {
+    const h = render(<HUD {...props()} />);
+    expect(h.container.querySelector('.council-status')).toBeNull();
+    h.unmount();
+  });
+
+  it('shows the mode, model, and the last turn with latency and rationale', () => {
+    const council: CouncilStatus = {
+      mode: 'llm',
+      model: 'deepseek/deepseek-chat-v3-0324:free',
+      lastTurn: {
+        agentId: 'city_planner_01',
+        persona: 'City Planner',
+        tick: 142,
+        latencyMs: 3200,
+        applied: true,
+        summary: 'road (12,34)→(13,34)',
+        rationale: 'connects the unpowered northeast cluster',
+      },
+    };
+    const h = render(<HUD {...props()} council={council} />);
+    const strip = h.container.querySelector('.council-status')!;
+    expect(strip.querySelector('.council-mode')!.textContent).toContain('deepseek');
+    expect(strip.querySelector('.council-last')!.textContent)
+      .toContain('City Planner @ t142 · 3.2 s · applied');
+    expect(strip.textContent).toContain('connects the unpowered northeast cluster');
+    h.unmount();
+  });
+
+  it('marks rejected turns and survives mock mode with no model', () => {
+    const council: CouncilStatus = {
+      mode: 'mock',
+      model: null,
+      lastTurn: {
+        agentId: 'mayor_01', persona: 'Mayor', tick: 3, latencyMs: 0,
+        applied: false, summary: 'invalid action: treasury below cost', rationale: '',
+      },
+    };
+    const h = render(<HUD {...props()} council={council} />);
+    const strip = h.container.querySelector('.council-status')!;
+    expect(strip.textContent).toContain('Mock council');
+    expect(strip.textContent).toContain('rejected');
+    expect(strip.textContent).not.toContain('“');
+    h.unmount();
+  });
+
+  it('says the council has not spoken yet when the status has no turns', () => {
+    const h = render(<HUD {...props()} council={{ mode: 'mock', model: null, lastTurn: null }} />);
+    expect(h.container.textContent).toContain('The council has not spoken yet.');
     h.unmount();
   });
 });

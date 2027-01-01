@@ -8,6 +8,9 @@
  * reversed path — and reversing it back flipped the cache again. The fix:
  * `pathFor` returns a copy, so the cache owns its arrays and callers own
  * theirs.
+ *
+ * Runs on the synchronous path-service fallback (jsdom has no Worker), which
+ * is the same role→finder mapping the A* worker uses.
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -18,7 +21,7 @@ type PathFor = (
   role: 'train',
   from: GridPoint,
   to: GridPoint,
-) => GridPoint[] | null | undefined;
+) => Promise<GridPoint[] | null | undefined>;
 
 function railGrid(): SpatialGrid {
   const g = new SpatialGrid(20, 20);
@@ -29,15 +32,15 @@ function railGrid(): SpatialGrid {
 }
 
 describe('CityLife path cache', () => {
-  it('hands out a copy, so reversing one train path never corrupts the cache', () => {
+  it('hands out a copy, so reversing one train path never corrupts the cache', async () => {
     const life = new CityLife(new THREE.Scene(), railGrid());
     const pathFor = (life as unknown as { pathFor: PathFor }).pathFor.bind(life);
     const from = { x: 2, y: 9 };
     const to = { x: 17, y: 9 };
 
     // First lookup computes + caches; second is a cache hit.
-    const first = pathFor('train', from, to);
-    const second = pathFor('train', from, to);
+    const first = await pathFor('train', from, to);
+    const second = await pathFor('train', from, to);
     expect(first).not.toBeNull();
     expect(second).not.toBeNull();
     // Same route, but independent arrays — not the same object.
@@ -51,10 +54,20 @@ describe('CityLife path cache', () => {
     // returns the original (uncorrupted) route.
     expect(second![0]).toEqual(from);
     expect(second![second!.length - 1]).toEqual(to);
-    const third = pathFor('train', from, to);
+    const third = await pathFor('train', from, to);
     expect(third).not.toBeNull();
     expect(third![0]).toEqual(from);
     expect(third![third!.length - 1]).toEqual(to);
     expect(third).toEqual(second);
+  });
+
+  it('answers null when no route exists for the role', async () => {
+    const life = new CityLife(new THREE.Scene(), railGrid());
+    const pathFor = (life as unknown as { pathFor: PathFor }).pathFor.bind(life);
+    const reachable = await pathFor('train', { x: 2, y: 9 }, { x: 17, y: 9 });
+    expect(reachable).not.toBeNull();
+    // Rails do not reach (5,5) — a train cannot route there.
+    const nowhere = await pathFor('train', { x: 2, y: 9 }, { x: 5, y: 5 });
+    expect(nowhere).toBeNull();
   });
 });

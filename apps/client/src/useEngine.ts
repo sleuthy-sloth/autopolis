@@ -3,6 +3,24 @@ import { DEFAULT_SIM_SPEED, normalizeSpeed, type SimSpeed } from '@autopolis/cor
 
 export type ServerStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
+/** Mirrors apps/server/src/councilStatus.ts — one finished agent turn. */
+export interface LastCouncilTurn {
+  agentId: string;
+  persona: string;
+  tick: number;
+  latencyMs: number;
+  applied: boolean;
+  summary: string;
+  rationale: string;
+}
+
+/** Mirrors apps/server/src/councilStatus.ts — what the HUD's council strip shows. */
+export interface CouncilStatus {
+  mode: 'llm' | 'mock';
+  model: string | null;
+  lastTurn: LastCouncilTurn | null;
+}
+
 export interface EngineMessage {
   type?: string;
   tick?: number;
@@ -18,6 +36,8 @@ export interface EngineMessage {
   history?: unknown;
   /** Engine-reported simulation speed (0 = paused). */
   speed?: number;
+  /** `council` messages only — live agent observability for the HUD. */
+  council?: unknown;
 }
 
 /** Max delay between reconnect attempts (exponential backoff ceiling). */
@@ -34,6 +54,7 @@ const DEFAULT_WS_URL = import.meta.env.VITE_AUTOPOLIS_WS_URL ?? 'ws://localhost:
  * Connects to the Autopolis core engine (apps/server).
  * - `tick` heartbeats arrive every second once the city is static.
  * - `world:state` carries the authoritative grid + stats + resource grids.
+ * - `council` arrives after every completed agent turn (mode/model/last turn).
  * - `send({ type: 'reset' })` asks the engine to regenerate the world.
  * - `godAction(action)` issues a human AgentAction through the same Zod
  *   contract the LLM agents use (executor, treasury, newsfeed all apply).
@@ -105,7 +126,9 @@ export function useEngine(
           const msg = JSON.parse(ev.data as string) as EngineMessage;
           if ((msg.type === 'tick' || msg.type === 'world:state' || msg.type === 'world:delta') &&
               typeof msg.tick === 'number' && Number.isFinite(msg.tick)) setTick(msg.tick);
-          if (msg.type === 'world:state' || msg.type === 'world:delta') onStateRef.current(msg);
+          if (msg.type === 'world:state' || msg.type === 'world:delta' || msg.type === 'council') {
+            onStateRef.current(msg);
+          }
           if (msg.type === 'speed' || msg.type === 'world:state') setSpeed(normalizeSpeed(msg.speed));
         } catch {
           malformedRef.current += 1;

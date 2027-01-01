@@ -59,6 +59,13 @@ export { rainCount } from './WeatherSystem';
 
 const MAX_DEVICE_PIXEL_RATIO = 2;
 
+/** Seconds a camera fly-to takes (story focus). */
+const FOCUS_FLIGHT_S = 0.9;
+/** Seconds the tile keeps pulsing after the camera arrives. */
+const FOCUS_PULSE_S = 1.6;
+/** Pulse frequency — full expand/contract cycles per second. */
+const FOCUS_PULSE_HZ = 1.4;
+
 export class CityScene {
   private readonly container: HTMLElement;
   private grid: SpatialGrid;
@@ -77,6 +84,10 @@ export class CityScene {
   private readonly bloom: UnrealBloomPass;
   private readonly timer = new THREE.Timer();
   private selection: TileSelection | null = null;
+  /** In-flight camera fly-to (story focus): lerp the orbit target. */
+  private focusTween: { from: THREE.Vector3; to: THREE.Vector3; t: number } | null = null;
+  /** Tile the selection ring pulses on while a story focus is fresh. */
+  private focusPulseUntil = -1;
   private frames = 0;
   private fpsWindow = 0;
   private disposed = false;
@@ -186,6 +197,7 @@ export class CityScene {
     const dt = Math.min(this.timer.getDelta(), 0.1);
     const elapsed = this.timer.getElapsed();
     this.cityLife.update(dt);
+    this.updateFocus(dt, elapsed);
     this.controls.update();
     // Hover raycast only when the pointer or the camera moved since the
     // last raycast — idle frames skip the terrain-mesh raycast entirely.
@@ -220,6 +232,55 @@ export class CityScene {
     }
   }
 
+  /**
+   * Fly the camera to a tile and pulse the selection ring on it (a story
+   * said something happened here). The orbit target lerps in world space —
+   * the camera keeps its current angle and distance, so the flight reads
+   * as a glide toward the site rather than a cut. Out-of-bounds tiles are
+   * ignored: a stale story must not yank the camera at nothing.
+   */
+  focusTile(x: number, y: number): void {
+    const { width, height } = this.grid;
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const groundY = tileHeight(this.grid.get(x, y), this.grid.getElevation(x, y));
+    const to = new THREE.Vector3(x - width / 2, groundY, y - height / 2);
+    this.focusTween = { from: this.controls.target.clone(), to, t: 0 };
+    const selection = this.tileRenderer.showSelectionAt(x, y);
+    if (selection) {
+      this.selection = selection;
+      this.callbacks.onSelection?.(selection);
+    }
+    this.focusPulseUntil = this.timer.getElapsed() + FOCUS_PULSE_S;
+  }
+
+  /** Drop any in-flight story focus and reset the ring to rest. */
+  private cancelFocus(): void {
+    this.focusTween = null;
+    this.focusPulseUntil = -1;
+    this.tileRenderer.selectionRing.scale.setScalar(1);
+  }
+
+  /** Advance the story-focus flight and the ring pulse under it. */
+  private updateFocus(dt: number, elapsed: number): void {
+    const ring = this.tileRenderer.selectionRing;
+    if (this.focusTween) {
+      const tween = this.focusTween;
+      // Smoothstep ease — slow in, slow out; OrbitControls damping keeps it fluid.
+      tween.t = Math.min(1, tween.t + dt / FOCUS_FLIGHT_S);
+      const e = tween.t * tween.t * (3 - 2 * tween.t);
+      this.controls.target.lerpVectors(tween.from, tween.to, e);
+      if (tween.t >= 1) this.focusTween = null;
+    }
+    if (elapsed < this.focusPulseUntil) {
+      // Breathe the ring: one expand/contract cycle per pulse beat.
+      const beat = Math.abs(Math.sin(elapsed * Math.PI * FOCUS_PULSE_HZ));
+      ring.scale.setScalar(1 + 0.4 * beat);
+    } else {
+      ring.scale.setScalar(1);
+      this.focusPulseUntil = -1;
+    }
+  }
+
   private selectHovered(): void {
     const selection = this.tileRenderer.selectHovered();
     if (selection) this.callbacks.onSelection?.(selection);
@@ -240,6 +301,9 @@ export class CityScene {
     this.tileRenderer.replaceGrid(grid);
     this.selection = null;
     this.callbacks.onSelection?.(null);
+    // A world swap invalidates any in-flight story focus — the target tile
+    // belongs to the old city.
+    this.cancelFocus();
 
     // Rebuild the built environment + population choreography for the new grid.
     for (const mesh of this.structures.meshes) {
@@ -300,6 +364,8 @@ export class CityScene {
     this.tileRenderer.patchTiles(grid, changedTileIndices);
     this.selection = null;
     this.callbacks.onSelection?.(null);
+    // Same rule as a full swap: the focused tile may no longer exist.
+    this.cancelFocus();
 
     // Rebuild the built environment + population choreography for the new grid.
     for (const mesh of this.structures.meshes) {

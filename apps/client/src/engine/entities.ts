@@ -4,24 +4,24 @@
  * Server state stays authoritative; this is a deterministic client-side layer
  * seeded from the world seed. Every entity is a low-poly model (see models.ts)
  * in an InstancedMesh — a draw call per fleet, not per entity. Trips are real
- * A* routes: citizens walk terrain, cars drive roads, ships sail water, trains
- * run rails. Ships appear whenever the map has water; trains whenever rails
- * exist (the city lays them around tick 150).
+ * A* routes resolved through PathService — off the render thread when a worker
+ * is available, budgeted on the main thread otherwise: citizens walk terrain,
+ * cars drive roads, ships sail water, trains run rails. Ships appear whenever
+ * the map has water; trains whenever rails exist (the city lays them around
+ * tick 150).
  */
 import * as THREE from 'three';
 import {
   SpatialGrid,
   TILE_TYPES,
-  findRailPath,
-  findRoadPath,
-  findTerrainPath,
-  findWaterPath,
   mulberry32,
   type GridPoint,
 } from '@autopolis/core';
 import { tileHeight } from './structures';
 import { terrainHeightAt } from './terrain';
 import { modelMaterial, modelSet, type ModelKind } from './models';
+import { PathService } from './pathService';
+import type { PathRole } from './pathForRole';
 
 /**
  * Tunables for the population/traffic simulation. Defaults match the classic
@@ -35,7 +35,7 @@ export interface PerfConfig {
   maxShips: number;
   maxTrains: number;
   spawnsPerFrame: number;
-  /** Max A* path computations resolved per frame (arrivals + spawns share it). */
+  /** Main-thread A* computations allowed per frame (sync path fallback only). */
   pathsPerFrame: number;
   /** Frames a computed path stays valid in the cache (0 disables caching). */
   pathCacheFrames: number;
@@ -75,8 +75,8 @@ const CAR_TINTS = ['#d64541', '#3a7bd5', '#f5f5f5', '#3c3c3c', '#f0c040', '#6fae
 
 type Role = 'citizen' | 'car' | 'ship';
 type PendingJob = Role | 'train';
-type RepathRequest = { role: Role; walkerId: number; from: GridPoint; candidates: GridPoint[] };
-type SpawnRequest = { role: Role | 'train'; from: GridPoint; to: GridPoint };
+type RepathRequest = { role: PathRole; walkerId: number; from: GridPoint; candidates: GridPoint[] };
+type SpawnRequest = { role: PathRole; from: GridPoint; to: GridPoint };
 
 interface Walker {
   path: GridPoint[];
@@ -142,12 +142,16 @@ export class CityLife {
   private tiles: Record<string, GridPoint[]> = {};
   private dummy = new THREE.Object3D();
   private budgets = { citizens: 0, cars: 0, ships: 0, trains: 0 };
-  // Per-frame A* budget + path cache (see PERF_CONFIG.pathsPerFrame/pathCacheFrames).
+  // Per-frame path cache (see PERF_CONFIG.pathCacheFrames); the A* budget
+  // moved into PathService (worker mode has none — it is off-thread).
   private frame = 0;
-  private budgetUsed = 0;
   private readonly pathCache = new Map<string, { path: GridPoint[] | null; frame: number }>();
   private pathQueue: RepathRequest[] = [];
   private spawnQueue: SpawnRequest[] = [];
+  /** Routes trips through the A* worker (or a budgeted main-thread fallback). */
+  private readonly pathService = new PathService({ syncPathsPerFrame: PERF_CONFIG.pathsPerFrame });
+  /** Bumps on every grid swap; async answers computed for an older world are dropped. */
+  private generation = 0;
 
   /** Visible population/traffic/shipping/rail targets for the HUD. */
   report(): { citizens: number; cars: number; ships: number; trains: number } {
@@ -190,6 +194,10 @@ export class CityLife {
     const sameSeed = this.grid !== null && this.grid.seed === grid.seed;
     this.grid = grid;
     this.rng = mulberry32(grid.seed ^ 0xa5a5a5a5);
+    // The pathfinder works on its own copy of the world, and every answer
+    // computed before this point is stale.
+    this.pathService.setGrid(grid);
+    this.generation++;
 
     // Cache district / road / rail / coastal-water tile lists.
     this.tiles = { residential: [], commercial: [], industrial: [], roads: [], rails: [], waterEdge: [] };
@@ -254,10 +262,10 @@ export class CityLife {
   update(dt: number): void {
     if (!this.grid) return;
     this.frame++;
-    this.budgetUsed = 0;
+    this.pathService.beginFrame();
 
-    // Spawn pending population/traffic; every path lookup shares the same
-    // per-frame A* budget (cached results cost nothing).
+    // Spawn pending population/traffic; route lookups resolve through the
+    // path service (cached results cost nothing).
     for (let s = 0; s < PERF_CONFIG.spawnsPerFrame && this.pending.length > 0; s++) {
       const job = this.pending.shift()!;
       if (job === 'citizen') this.spawnCitizen();
@@ -265,8 +273,9 @@ export class CityLife {
       else if (job === 'ship') this.spawnShip();
       else this.spawnTrain();
     }
-    // Spawns deferred earlier because the frame budget was exhausted.
-    for (let s = 0; s < PERF_CONFIG.spawnsPerFrame && this.spawnQueue.length > 0 && this.budgetUsed < PERF_CONFIG.pathsPerFrame; s++) {
+    // Spawns deferred earlier (budget spent / worker saturated) get another
+    // try; a deferred request re-queues itself for the next frame.
+    for (let s = 0; s < PERF_CONFIG.spawnsPerFrame && this.spawnQueue.length > 0; s++) {
       const req = this.spawnQueue.shift()!;
       this.requestSpawn(req.role, req.from, req.to);
     }
@@ -278,13 +287,16 @@ export class CityLife {
     this.stepTrains(dtClamped);
 
     // Walkers that arrived this frame enqueued repath requests above; drain
-    // them within the same budget so trips resume with at most a frame's pause.
-    while (this.pathQueue.length > 0 && this.budgetUsed < PERF_CONFIG.pathsPerFrame) {
+    // the queue so trips resume with at most a frame's pause. A request the
+    // service defers re-enters the queue (from a microtask) and waits for
+    // the next frame.
+    while (this.pathQueue.length > 0) {
       this.processRepath(this.pathQueue.shift()!);
     }
   }
 
   dispose(scene: THREE.Scene): void {
+    this.pathService.dispose();
     for (const mesh of this.meshes) scene.remove(mesh);
     // Shared model geometry/material are app-lifetime singletons — not disposed here.
   }
@@ -322,38 +334,34 @@ export class CityLife {
     this.requestSpawn('train', start, this.pick(this.tiles.rails)!);
   }
 
-  /** Path lookup: cache first; otherwise budgeted A*; `undefined` = defer. */
-  private pathFor(role: Role | 'train', from: GridPoint, to: GridPoint): GridPoint[] | null | undefined {
+  /**
+   * Path lookup: cache first, then the path service. Resolves `undefined`
+   * when the request was deferred this frame (budget spent / worker
+   * saturated) — the caller requeues it. Resolves `null` when no route
+   * exists. Answers computed against a replaced world are dropped.
+   */
+  private pathFor(role: PathRole, from: GridPoint, to: GridPoint): Promise<GridPoint[] | null | undefined> {
     const key = `${role}|${from.x},${from.y}>${to.x},${to.y}`;
     const entry = this.pathCache.get(key);
     if (entry && this.frame - entry.frame <= PERF_CONFIG.pathCacheFrames) {
       // Copy: callers own their path (trains reverse theirs in place), so a
       // handed-out array must never be the cached one — reversing it would
       // corrupt the cache for every later lookup of this route.
-      return entry.path ? [...entry.path] : null;
+      return Promise.resolve(entry.path ? [...entry.path] : null);
     }
-    if (this.budgetUsed >= PERF_CONFIG.pathsPerFrame) return undefined;
-    this.budgetUsed++;
-    const path = this.computePath(role, from, to);
-    this.cachePath(key, path);
-    // Same copy: the cache now owns `path`, the caller owns the copy.
-    return path ? [...path] : null;
+    const generation = this.generation;
+    const outcome = this.pathService.request(role, from, to);
+    if (outcome === 'defer') return Promise.resolve(undefined);
+    return outcome.then((path) => {
+      if (generation !== this.generation) return undefined;
+      if (path) this.cachePath(key, path);
+      // Same copy rule as the cache hit: the cache owns `path`, the caller
+      // owns the copy handed out here.
+      return path ? [...path] : null;
+    });
   }
 
-  private computePath(role: Role | 'train', from: GridPoint, to: GridPoint): GridPoint[] | null {
-    const grid = this.grid!;
-    const result =
-      role === 'car'
-        ? findRoadPath(grid, from, to)
-        : role === 'ship'
-          ? findWaterPath(grid, from, to)
-          : role === 'train'
-            ? findRailPath(grid, from, to)
-            : findTerrainPath(grid, from, to);
-    return result.found && result.path.length >= 2 ? result.path : null;
-  }
-
-  private cachePath(key: string, path: GridPoint[] | null): void {
+  private cachePath(key: string, path: GridPoint[]): void {
     this.pathCache.set(key, { path, frame: this.frame });
     if (this.pathCache.size > 4096) {
       const cutoff = this.frame - PERF_CONFIG.pathCacheFrames;
@@ -363,14 +371,17 @@ export class CityLife {
     }
   }
 
-  /** Route a spawn through the path budget, deferring when it's exhausted. */
-  private requestSpawn(role: Role | 'train', from: GridPoint, to: GridPoint): void {
-    const path = this.pathFor(role, from, to);
-    if (path === undefined) {
-      this.spawnQueue.push({ role, from, to });
-      return;
-    }
-    if (path) this.spawnWithPath(role, path);
+  /** Route a spawn through the path service, requeueing a deferred request. */
+  private requestSpawn(role: PathRole, from: GridPoint, to: GridPoint): void {
+    const generation = this.generation;
+    void this.pathFor(role, from, to).then((path) => {
+      if (path === undefined) {
+        this.spawnQueue.push({ role, from, to });
+        return;
+      }
+      if (generation !== this.generation) return;
+      if (path) this.spawnWithPath(role, path);
+    });
   }
 
   private spawnWithPath(role: Role | 'train', path: GridPoint[]): void {
@@ -422,14 +433,14 @@ export class CityLife {
 
   // ── movement ─────────────────────────────────────────────────────────────
 
-  private nextDestination(role: Role): GridPoint | null {
+  private nextDestination(role: PathRole): GridPoint | null {
     if (role === 'car') return this.pick(this.tiles.roads);
     if (role === 'ship') return this.pick(this.tiles.waterEdge);
     return this.pick(this.tiles.commercial) ?? this.pick(this.tiles.industrial);
   }
 
   /** Up to 4 distinct candidate destinations, mirroring the old attempt loop. */
-  private pickDestinations(role: Role): GridPoint[] {
+  private pickDestinations(role: PathRole): GridPoint[] {
     const picks: GridPoint[] = [];
     for (let attempt = 0; attempt < 4; attempt++) {
       const next = this.nextDestination(role);
@@ -438,47 +449,70 @@ export class CityLife {
     return picks;
   }
 
-  private walkerAt(role: Role, id: number): Walker {
+  private walkerAt(role: PathRole, id: number): Walker {
     if (role === 'citizen') return this.citizens[id];
     if (role === 'car') return this.cars[id];
     return this.ships[id];
   }
 
-  private setWalker(role: Role, id: number, w: Walker): void {
+  private setWalker(role: PathRole, id: number, w: Walker): void {
     if (role === 'citizen') this.citizens[id] = w;
     else if (role === 'car') this.cars[id] = w;
     else this.ships[id] = w;
   }
 
-  /** A walker finished its trip: pick destinations and resolve a fresh path.
-   *  Cache hits are free; budgeted A* fills the gaps; when the frame budget is
-   *  exhausted the walker parks and the request goes through the queue. */
-  private repathAfterArrival(role: Role, walkerId: number): Walker | null {
+  /**
+   * A walker finished its trip: pick destinations and resolve a fresh path
+   * through the path service. The walker parks (`awaitingPath`) while the
+   * request is in flight; a service-deferred request goes through the queue
+   * and is retried on a later frame.
+   */
+  private repathAfterArrival(role: PathRole, walkerId: number): void {
     const candidates = this.pickDestinations(role);
-    return candidates.length === 0 ? null : this.resolveCandidates(role, walkerId, candidates);
+    if (candidates.length === 0) return; // nowhere to go — dwell & retry later
+    const w = this.walkerAt(role, walkerId);
+    w.awaitingPath = true;
+    this.tryCandidates(role, walkerId, w.path[w.path.length - 1], candidates, this.generation, w.speed, w.dwell);
   }
 
-  private resolveCandidates(role: Role, walkerId: number, candidates: GridPoint[]): Walker | null {
-    const w = this.walkerAt(role, walkerId);
-    const from = w.path[w.path.length - 1];
-    for (const to of candidates) {
-      const path = this.pathFor(role, from, to);
-      if (path === undefined) {
-        // Frame budget exhausted — park the walker and resume from this candidate.
-        w.awaitingPath = true;
-        this.pathQueue.push({ role, walkerId, from, candidates: candidates.slice(candidates.indexOf(to)) });
-        return null;
-      }
-      if (path) return this.makeWalkerFromPath(path, w.speed, w.dwell);
+  /** Try candidates in order; the first routable one becomes the new trip. */
+  private tryCandidates(
+    role: PathRole,
+    walkerId: number,
+    from: GridPoint,
+    candidates: GridPoint[],
+    generation: number,
+    speed: number,
+    dwell: number,
+  ): void {
+    const [to, ...rest] = candidates;
+    if (!to) {
+      // No route to any candidate — unpark so the walker dwells and the
+      // next arrival loop retries with fresh destinations.
+      this.walkerAt(role, walkerId).awaitingPath = false;
+      return;
     }
-    return null; // no route to any candidate — dwell & try again later
+    void this.pathFor(role, from, to).then((path) => {
+      if (generation !== this.generation) return;
+      if (path === undefined) {
+        // Deferred this frame — park until the queue re-drains it.
+        const w = this.walkerAt(role, walkerId);
+        w.awaitingPath = true;
+        this.pathQueue.push({ role, walkerId, from, candidates });
+        return;
+      }
+      if (path) {
+        this.setWalker(role, walkerId, this.makeWalkerFromPath(path, speed, dwell));
+        return;
+      }
+      this.tryCandidates(role, walkerId, from, rest, generation, speed, dwell);
+    });
   }
 
   private processRepath(req: RepathRequest): void {
     const w = this.walkerAt(req.role, req.walkerId);
-    w.awaitingPath = false;
-    const fresh = this.resolveCandidates(req.role, req.walkerId, req.candidates);
-    if (fresh) this.setWalker(req.role, req.walkerId, fresh);
+    if (!w) return;
+    this.tryCandidates(req.role, req.walkerId, req.from, req.candidates, this.generation, w.speed, w.dwell);
   }
 
   private stepWalkers(walkers: Walker[], mesh: THREE.InstancedMesh, dt: number, role: Role): void {
@@ -504,15 +538,10 @@ export class CityLife {
       }
       if (w.seg >= w.path.length - 1) {
         w.dwellT = 0;
-        const at = w.path[w.path.length - 1];
-        const fresh = this.repathAfterArrival(role, i);
-        if (fresh) {
-          walkers[i] = fresh;
-          this.place(mesh, i, fresh.path[0], fresh, bodyH, cx, cz, 0, scale);
-        } else {
-          // Parked: no route (dwell will retry later) or path still resolving.
-          this.place(mesh, i, at, w, bodyH, cx, cz, 0, scale);
-        }
+        // Ask the path service for the next trip; until it answers (or the
+        // walker is parked with no route), stay at the destination.
+        this.repathAfterArrival(role, i);
+        this.place(mesh, i, w.path[w.path.length - 1], w, bodyH, cx, cz, 0, scale);
         continue;
       }
       const a = w.path[w.seg];

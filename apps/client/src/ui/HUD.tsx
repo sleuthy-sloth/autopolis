@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { CityStats } from '@autopolis/core';
 import type { OverlayMode, TileSelection, Weather } from '../engine/CityScene';
-import type { ServerStatus } from '../useEngine';
+import type { ServerStatus, CouncilStatus } from '../useEngine';
 import { SIM_SPEEDS, SPEED_LABELS, type SimSpeed } from '@autopolis/core';
 export type PanelName = 'stories' | 'trends' | 'intervene' | 'city' | 'help';
 const PANELS: Array<{ id: PanelName; label: string }> = [
@@ -23,11 +23,13 @@ interface HUDProps {
   /** Engine-owned simulation speed; 0 is paused. */
   speed: SimSpeed;
   onSpeedChange: (speed: SimSpeed) => void;
+  /** Agent council observability (mode/model/last turn); null until first sync. */
+  council: CouncilStatus | null;
 }
 function Metric({ name, value, tone }: { name: string; value: string; tone?: string }) {
   return <div className={`metric ${tone ?? ''}`}><span className="metric-label">{name}</span><strong className="metric-value">{value}</strong></div>;
 }
-export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overlay, hasResources, activePanel, onPanelChange, onOverlayChange, panelContent, speed, onSpeedChange }: HUDProps) {
+export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overlay, hasResources, activePanel, onPanelChange, onOverlayChange, panelContent, speed, onSpeedChange, council }: HUDProps) {
   const navRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef(activePanel);
@@ -58,7 +60,9 @@ export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overla
       <div className="brand"><span className="brand-mark" aria-hidden="true">◈</span><div><h1>Autopolis</h1><p>A city that grows itself</p></div></div>
       <div className="world-status">
         {city && <span className="weather-label">{city.weather === 'clear' ? 'Clear skies' : city.weather === 'rain' ? 'Rain' : 'Storm'}</span>}
-        <span className={`server ${connected ? 'ok' : 'warn'}`} role="status"><span className="dot" />{connected ? 'City live' : serverStatus === 'connecting' ? 'Connecting' : serverStatus === 'offline' ? 'Engine offline' : 'Reconnecting'}</span>
+        {/* Status lives in the words, not a decorative dot: the tone class
+            tints the label itself, so the state never rides on color alone. */}
+        <span className={`server ${connected ? 'ok' : 'warn'}`} role="status">{connected ? 'City live' : serverStatus === 'connecting' ? 'Connecting' : serverStatus === 'offline' ? 'Engine offline' : 'Reconnecting'}</span>
       </div>
     </header>
     <div className="metrics" aria-label="City health">
@@ -79,6 +83,17 @@ export function HUD({ selection, cityStats, city, serverStatus, hasWorld, overla
         </div>
         {selection && <section className="tile-inspector" aria-label="Selected tile">
           <h2>{selection.name}</h2><p>Tile {selection.x}, {selection.y}<span>Elevation {selection.elevation.toFixed(2)}</span></p>
+        </section>}
+        {council && <section className="council-status" aria-label="Council activity">
+          <h2>Council</h2>
+          <p className="council-mode">{council.mode === 'llm' ? `LLM${council.model ? ` · ${council.model}` : ''}` : 'Mock council'}</p>
+          {council.lastTurn
+            ? <p className="council-last">
+              <strong>{council.lastTurn.persona}</strong> @ t{council.lastTurn.tick} · {(council.lastTurn.latencyMs / 1000).toFixed(1)} s · {council.lastTurn.applied ? 'applied' : 'rejected'}
+              <span className="council-summary">{council.lastTurn.summary}</span>
+              {council.lastTurn.rationale && <span className="council-rationale"> “{council.lastTurn.rationale}”</span>}
+            </p>
+            : <p className="council-last">The council has not spoken yet.</p>}
         </section>}
         {!connected && <p className="connection-banner">{hasWorld ? 'Last received city. Reconnecting for updates.' : 'Terrain preview. Connect the engine to grow a city.'}</p>}
       </div>

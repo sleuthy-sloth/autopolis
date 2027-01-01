@@ -168,7 +168,8 @@ Allowed actions: `EXTEND_ROAD` · `SET_ZONING` · `BUILD_STRUCTURE` · `UPGRADE_
 - [x] **Perf pass** *(shipped)*
   - Tiered rain particles (0 / 300 / 900 by cores + mobile UA), tunable entity caps
     via `localStorage` (`autopolis.perf.maxCitizens`, `pathsPerFrame`, …)
-  - A\* frame budget (8/frame) + frame-dated path cache — worst-case path cost
+  - A\* frame budget (8/frame on the main-thread fallback — the module worker
+    routes off-thread) + frame-dated path cache — worst-case path cost
     capped regardless of population
 - [x] **CityScene split** *(shipped)*
   - `TileRenderer` (tiles/overlay/selection), `WeatherSystem` (rain/sky/water),
@@ -176,6 +177,15 @@ Allowed actions: `EXTEND_ROAD` · `SET_ZONING` · `BUILD_STRUCTURE` · `UPGRADE_
 - [x] **Disk persistence** *(shipped)*
   - Seed-keyed snapshots (`data/city-<seed>.json`, override `AUTOPOLIS_SAVE_DIR`),
     atomic tmp+rename writes, resume on boot, Save/Load over the WS `command` channel
+- [x] **Phase 5 — Viewport UX: clickable Stories, council observability, off-thread A\*** *(shipped)*
+  - **Clickable Stories** — stories that name a tile (`road (12,34)→(13,34)`) are jump
+    targets: clicking one glides the camera to the site and pulses the selection ring there
+  - **Council observability** — the HUD shows who is deciding and how: LLM vs mock mode,
+    model id, and the last turn's persona, tick, latency, outcome, and the agent's own
+    rationale (new `council` WS message, also attached to the connect payload)
+  - **A\\* off the render thread** — `pathfinding.worker.ts` resolves citizen/car/ship/train
+    routes in a module worker; a budgeted main-thread fallback keeps jsdom tests and
+    workerless browsers running; both share one role→finder mapping
 - [x] **Shared TS↔Rust contract tests** *(shipped)*
   - Pinned seeds × ticks → grid hashes in `packages/core/test/contract.fixture.json`
     (regen: `GEN_CONTRACT=1`); Rust consumes the identical golden file — same seed,
@@ -219,7 +229,7 @@ Open **http://localhost:5173** — you should see a procedurally generated islan
 | 🔍 **Scroll** | Zoom |
 | 👆 **Click a tile** | Inspect it (position / type / elevation) |
 | **City → New city** | Confirm and generate a new world |
-| **Stories** | Read planner decisions and city milestones |
+| **Stories** | Read planner decisions and city milestones — click one that names a tile to fly there |
 | **Intervene** | Adjust taxes, construct infrastructure, change weather |
 | **Natural / Power / Water** | Select the coverage view |
 | **City → Save / Load** | Keep or restore a snapshot on the engine machine |
