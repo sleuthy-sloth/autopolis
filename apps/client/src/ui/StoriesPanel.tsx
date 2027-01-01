@@ -1,4 +1,17 @@
-export function StoriesPanel({ events, tick, connected }: { events: string[]; tick: number | null; connected: boolean }) {
+import { coordinatesFromStory, type StoryFocus } from './storyFocus';
+
+export function StoriesPanel({
+  events,
+  tick,
+  connected,
+  onFocus,
+}: {
+  events: string[];
+  tick: number | null;
+  connected: boolean;
+  /** Fired for stories that name a grid location — flies the camera there. */
+  onFocus?: (focus: StoryFocus) => void;
+}) {
   return <div className="stories-panel">
     <p className="panel-intro">The city's decisions, milestones, and unexpected turns.</p>
     {!connected && events.length > 0 && <p className="connection-note">Last received stories. Reconnect for new updates.</p>}
@@ -10,9 +23,14 @@ export function StoriesPanel({ events, tick, connected }: { events: string[]; ti
         : 'Planner decisions and city milestones will appear here.'}</p>
     </div> : <ol className="story-list">{events.map((event, index) => {
       const match = /^(t\d+)\s+([\s\S]*)$/.exec(event);
+      const focus = coordinatesFromStory(event);
+      const body = match ? match[2] : event;
       return <li key={`${event}-${index}`}>
         {match && <span className="story-time">{match[1]}{' '}</span>}
-        <p>{match ? match[2] : event}</p>
+        {focus && onFocus ? <button type="button" className="story-jump" title={`Fly to (${focus.x}, ${focus.y})`}
+          aria-label={`${body} — fly to tile ${focus.x}, ${focus.y}`} onClick={() => onFocus(focus)}>
+          <p>{body}</p>
+        </button> : <p>{body}</p>}
       </li>;
     })}</ol>}
   </div>;

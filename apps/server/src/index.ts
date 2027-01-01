@@ -2,7 +2,8 @@
  * Autopolis Core Engine — entrypoint.
  *
  * HTTP:  GET /health → JSON engine status + city stats
- * WS:    world:state on connect/grid-change, tick heartbeats at 1 Hz;
+ * WS:    world:state on connect/grid-change, tick heartbeats at 1 Hz,
+ *        `council` after every completed agent turn (mode/model/last turn);
  *        accepts { type: 'reset', seed? } and god commands ('grant', 'weather',
  *        'disaster', 'save', 'load') from clients
  *
@@ -29,7 +30,7 @@ import { parseAgentAction, type AgentAction, type CityBriefing } from '@autopoli
 import { DEFAULT_SIM_SPEED, type SimSpeed } from '@autopolis/core';
 import { World, savePathFor } from './world';
 import { attachWs } from './ws';
-import { AgentRunner, type AgentSpec, type DecideFn } from './agents/runner';
+import { AgentRunner, type AgentSpec, type DecideFn, type RunnerEvent } from './agents/runner';
 import { MockAgent } from './agents/mock';
 import { CouncilLog } from './agents/councilLog';
 import { PERSONAS, type Persona } from './agents/personas';
@@ -39,6 +40,8 @@ import { createTickLoop } from './tickLoop';
 import { ActionLedger, readLedgerSync, type LedgerEntry } from './ledger';
 import { groupEntriesByTick } from './replay';
 import { InterruptController, type Interrupt } from './agents/interrupts';
+import { initialCouncilStatus, recordTurn, type CouncilStatus } from './councilStatus';
+import { personaForAgentId } from './agents/personas';
 
 const PORT = Number(process.env.PORT ?? 8788);
 const SEED = Number(process.env.SEED ?? 1337);
@@ -147,6 +150,35 @@ const runner = new AgentRunner(agents, council);
 const interrupts = new InterruptController();
 
 /**
+ * Phase 5 — council observability. The HUD shows mode/model/last turn, so the
+ * engine keeps a live status and pushes it on every completed turn (`council`
+ * message) and with every full sync (attached to the connect payload).
+ */
+const councilStatus: CouncilStatus = initialCouncilStatus(
+  llm.apiKey ? 'llm' : 'mock',
+  llm.apiKey ? llm.model : null,
+);
+
+/** Note a finished agent turn and tell every client the council moved. */
+function noteTurn(event: RunnerEvent, latencyMs: number): void {
+  const entry = [...council.list()].reverse().find((e) => e.agentId === event.agentId);
+  const next = recordTurn(
+    councilStatus,
+    {
+      agentId: event.agentId,
+      tick: world.tick,
+      latencyMs,
+      applied: event.applied,
+      summary: event.message,
+      persona: personaForAgentId(event.agentId).title,
+    },
+    entry?.rationale ?? '',
+  );
+  councilStatus.lastTurn = next.lastTurn;
+  broadcast({ type: 'council', council: { ...next } });
+}
+
+/**
  * Phase 4 — the deterministic record.
  *
  * Normal runs append every validated action to a sidecar ledger beside the
@@ -198,9 +230,13 @@ function tickOnce(): void {
   const interrupt: Interrupt | null = interrupts.evaluate(world);
   if (interrupt) {
     world.logEvent(`⚡ ${interrupt.reason}: ${interrupt.detail} — the council convenes.`);
+    const started = Date.now();
     runner
       .runInterrupt(world, interrupt.reason)
-      .then(() => broadcast(world.deltaMessage()))
+      .then((event) => {
+        if (event) noteTurn(event, Date.now() - started);
+        broadcast(world.deltaMessage());
+      })
       .catch((err) => {
         // Same rule as the scheduled path: a failed turn is news, not a crash.
         console.error('[autopolis] interrupt run failed:', err);
@@ -212,11 +248,13 @@ function tickOnce(): void {
   // Async agent turn — never blocks the 1 Hz loop.
   const due = runner.due(world);
   if (due) {
+    const started = Date.now();
     runner
       .run(world, due)
-      .then(() => {
+      .then((event) => {
         // Broadcast after every decision so the newsfeed stays fresh — even
         // failures are news (the event log changed even if the grid didn't).
+        noteTurn(event, Date.now() - started);
         broadcast(world.deltaMessage());
       })
       .catch((err) => {
@@ -244,10 +282,11 @@ const server = http.createServer((req, res) => {
 });
 
 const broadcast = attachWs(server, {
-  // A joining client learns the current speed with its first full state, so
-  // the HUD never shows 1x while the city is actually paused or at 5x.
-  onConnect: () => ({ ...world.stateMessage(), speed: loop.speed() }),
-  onResync: () => ({ ...world.stateMessage(), speed: loop.speed() }),
+  // A joining client learns the current speed and the council status with its
+  // first full state, so the HUD never shows 1x (or a stale council) while the
+  // city is actually paused or at 5x.
+  onConnect: () => ({ ...world.stateMessage(), speed: loop.speed(), council: councilStatus }),
+  onResync: () => ({ ...world.stateMessage(), speed: loop.speed(), council: councilStatus }),
   onReset: (seed) => {
     world.reset(seed);
     broadcast(world.stateMessage());

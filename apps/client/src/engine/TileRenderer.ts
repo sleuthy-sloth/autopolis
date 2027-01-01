@@ -426,6 +426,22 @@ export class TileRenderer {
     this.hoverOutline.visible = false;
   }
 
+  /** Select an explicit tile (story focus) — same ring as click selection. */
+  showSelectionAt(x: number, y: number): TileSelection | null {
+    const { width, height } = this.grid;
+    if (x < 0 || y < 0 || x >= width || y >= height) return null;
+    const index = y * width + x;
+    const type = this.grid.get(x, y);
+    const elevation = this.grid.getElevation(x, y);
+    this.selectionRing.position.set(
+      x - width / 2,
+      this.surfaceCeiling(index, tileHeight(type, elevation)) + 0.03,
+      y - height / 2,
+    );
+    this.selectionRing.visible = true;
+    return { x, y, type, name: tileName(type), elevation };
+  }
+
   /** Select the currently hovered tile; returns its description for dispatch. */
   selectHovered(): TileSelection | null {
     if (this.hoverIndex === null) return null;

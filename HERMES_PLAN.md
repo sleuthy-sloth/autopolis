@@ -22,8 +22,10 @@ in the repo. Current reality:
 | **P5** clickable Stories, HUD observability, A* worker | **Missing.** |
 | **P6** `napi-rs` bridge, `AUTOPOLIS_CORE`, benchmark, changelog | **Missing** (Rust core itself exists and is parity-tested). |
 
-Note: no Rust toolchain on this host — `cargo test` is verified by the CI `rust`
-job, not locally. Say so in any completion report instead of implying it ran.
+Note (updated 2027-01-01): a Rust toolchain is available locally now
+(`~/.cargo/bin`, rustc 1.100.1) — run `cargo test` from `rust/` as part of the
+gate. Export `PATH=$HOME/.cargo/bin:$PATH` first: it is not on the non-login
+PATH.
 
 ## Phase 1 — Security hardening, snapshot schema versioning & CI/CD
 
@@ -89,11 +91,36 @@ no agent in the loop. Determinism is now an assertion: `packages/core/src/hash.t
 folds the grid into one digest, and a 30-tick council run replays to an identical
 hash. Snapshot `version:` stayed at 1 — nothing about the save shape changed.
 
-## Phase 5 — Viewport UX: clickable Stories, agent observability, off-thread A*
+## Phase 5 — Viewport UX: clickable Stories, agent observability, off-thread A* — DONE
 
-Story entries carry target coordinates; clicking one lerps the camera and pulses
-the tile. HUD shows mode / model / persona / latency / last rationale. Citizen A*
-moves into `pathfinding.worker.ts` with synchronous fallback under jsdom.
+Shipped on `feat/phase-5-viewport-ux`:
+
+- **Clickable Stories.** `apps/client/src/ui/storyFocus.ts` extracts the first
+  `(x,y)` pair from a headline (council actions embed theirs); `StoriesPanel`
+  turns located stories into jump buttons; `CityScene.focusTile(x, y)` lerps the
+  OrbitControls target (smoothstep, 0.9 s) and pulses the selection ring on the
+  tile. World swaps (full or delta) cancel any in-flight focus. Milestones with
+  no location stay plain text — no invented coordinates.
+- **Council observability.** `apps/server/src/councilStatus.ts` holds
+  `{ mode: 'llm'|'mock', model, lastTurn: { persona, tick, latencyMs, applied,
+  summary, rationale } }`; `index.ts` times each completed turn (wall-clock at
+  the edge, never simulation time), broadcasts `{ type: 'council', council }`,
+  and attaches the status to the connect/resync payload. The HUD renders a
+  council strip (mode/model/last turn).
+- **Off-thread A*.** `apps/client/src/engine/pathfinding.worker.ts` builds its
+  own `SpatialGrid` from the serialized snapshot and answers
+  `{ id, path }` per request. `pathService.ts` posts requests to it (capped at
+  96 outstanding; beyond that it defers) and fails over to a budgeted
+  main-thread fallback (8/frame — the old `pathsPerFrame` semantics) when no
+  Worker exists (jsdom) or the worker errors at runtime. Both share
+  `pathForRole`, so a role routes identically either way. `CityLife` is now
+  async-pathed: a generation counter drops answers computed against a replaced
+  world; walkers park (`awaitingPath`) while a trip is being resolved.
+
+Gate: typecheck + root `npm test` (78) + `npx vitest run` (311) + `cargo test`
+(6) + `npm run build` (worker chunk emitted) — all green. Runtime-smoked: boot
+the server, connect a WS client, verified `council` on the connect payload and
+after a real mock turn (persona/tick/latency/summary/rationale).
 
 ## Phase 6 — Rust core bridge (`napi-rs`) & v0.3.0 prep
 

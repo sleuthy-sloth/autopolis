@@ -10,7 +10,7 @@ import { Charts } from './ui/Charts';
 import { HUD, type PanelName } from './ui/HUD';
 import { GodPanel, type GodActionInput } from './ui/GodPanel';
 import type { HistoryPoint } from './ui/Charts';
-import { useEngine, type EngineMessage } from './useEngine';
+import { useEngine, type CouncilStatus, type EngineMessage } from './useEngine';
 
 const GRID_SIZE = 64;
 
@@ -39,6 +39,10 @@ export default function App() {
   // without re-running the effect when the dialog state changes.
   const pendingDisasterRef = useRef('');
   const [overlay, setOverlay] = useState<OverlayMode>('none');
+  // Council observability — pushed on every completed agent turn and with the
+  // first full state. Kept outside serverWorld: deltas never carry it, so it
+  // survives incremental syncs untouched.
+  const [council, setCouncil] = useState<CouncilStatus | null>(null);
   const [serverWorld, setServerWorld] = useState<ServerWorld | null>(null);
   // Ref mirror of serverWorld: handleState is a stable callback, so it
   // reads the latest resources through this instead of closing over state.
@@ -63,6 +67,13 @@ export default function App() {
   const activeGrid = serverWorld?.grid ?? localGrid;
 
   const handleState = useCallback((msg: EngineMessage) => {
+    // Council messages ride the same handler; a full state also carries the
+    // initial status so a freshly connected HUD is never blank.
+    const rawCouncil = (msg as EngineMessage & { council?: unknown }).council;
+    if (msg.type === 'council') {
+      if (rawCouncil) setCouncil(rawCouncil as CouncilStatus);
+      return;
+    }
     // lastSavedTick rides along on world:state; type it narrowly here since
     // EngineMessage (useEngine) only declares the fields it interprets itself.
     const raw = msg as EngineMessage & { lastSavedTick?: unknown };
@@ -124,6 +135,7 @@ export default function App() {
       return;
     }
 
+    if (rawCouncil) setCouncil(rawCouncil as CouncilStatus);
     if (!msg.grid) return;
     const newGrid = SpatialGrid.deserialize(msg.grid as Parameters<typeof SpatialGrid.deserialize>[0]);
     gridRef.current = newGrid;
@@ -237,8 +249,13 @@ export default function App() {
     <dt>Rendered tiles</dt><dd>{stats?.tiles.toLocaleString() ?? '—'}</dd>
     {life && <><dt>Visible citizens</dt><dd>{life.citizens}</dd><dt>Vehicles</dt><dd>{life.cars} cars, {life.ships} ships, {life.trains} trains</dd></>}
   </dl>;
+  // A story that names a location flies the camera there — the viewport is
+  // always mounted, so this works whether the Stories drawer is open or not.
+  const focusStory = useCallback((focus: { x: number; y: number }): void => {
+    sceneRef.current?.focusTile(focus.x, focus.y);
+  }, []);
   const panelContent = activePanel === 'stories' ?
-    <StoriesPanel events={serverWorld?.events ?? []} tick={tick} connected={status === 'connected'} /> :
+    <StoriesPanel events={serverWorld?.events ?? []} tick={tick} connected={status === 'connected'} onFocus={focusStory} /> :
     activePanel === 'trends' ? <Charts history={serverWorld?.history ?? []} /> :
     activePanel === 'help' ? <HelpPanel status={status} hasWorld={serverWorld !== null} onDismiss={() => changePanel(null)} /> :
     activePanel === 'city' ? <CityControls connected={status === 'connected'} lastSavedTick={lastSavedTick}
@@ -255,7 +272,7 @@ export default function App() {
       <HUD selection={selection} cityStats={serverWorld?.stats ?? null} city={serverWorld?.city ?? null}
         serverStatus={status} hasWorld={serverWorld !== null} overlay={overlay} hasResources={hasResources}
         activePanel={activePanel} onPanelChange={changePanel} onOverlayChange={setOverlay} panelContent={panelContent}
-        speed={speed} onSpeedChange={changeSpeed} />
+        speed={speed} onSpeedChange={changeSpeed} council={council} />
       {confirmation && <ConfirmDialog
         title={confirmation === 'new-city' ? 'Start a new city?' : confirmation === 'load' ? 'Load your saved city?' : `Trigger ${pendingDisaster}?`}
         description={confirmation === 'disaster' ? 'This damages the current city and costs treasury funds.' : 'This replaces the current world. Unsaved progress may be lost.'}
